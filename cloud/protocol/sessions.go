@@ -51,8 +51,8 @@ func (a *RelayAddress) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// SessionSummary is one session of an account's list: what its owner needs
-// to recognize it and reach it. Labels are display-only.
+// SessionSummary is one session of an account's list: what the account
+// needs to recognize it and reach it. Labels are display-only.
 type SessionSummary struct {
 	SessionID        string `json:"session_id"`
 	CanonicalAddress string `json:"canonical_address"`

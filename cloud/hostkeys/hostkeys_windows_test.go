@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -41,6 +42,49 @@ func holdOpen(t *testing.T, file string, limit time.Duration) (release func()) {
 	}
 	t.Cleanup(release)
 	return release
+}
+
+// holdNewFile watches dir until a file whose name matches appears, and opens
+// it as a virus scan of a new file might, without sharing delete access, for
+// hold. The returned wait stops the watch and reports when the file was let
+// go, or false if none appeared.
+func holdNewFile(t *testing.T, dir string, match func(name string) bool, hold time.Duration) (wait func() (time.Time, bool)) {
+	t.Helper()
+	stop := make(chan struct{})
+	released := make(chan time.Time, 1)
+	go func() {
+		defer close(released)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			entries, _ := os.ReadDir(dir)
+			for _, entry := range entries {
+				if !match(entry.Name()) {
+					continue
+				}
+				f, err := os.Open(filepath.Join(dir, entry.Name()))
+				if err != nil {
+					continue
+				}
+				time.Sleep(hold)
+				released <- time.Now()
+				_ = f.Close()
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	var once sync.Once
+	wait = func() (time.Time, bool) {
+		once.Do(func() { close(stop) })
+		at, ok := <-released
+		return at, ok
+	}
+	t.Cleanup(func() { _, _ = wait() })
+	return wait
 }
 
 func lockedSync(t *testing.T, file string, a hostkeys.Address, sequence uint64, keys ...ssh.PublicKey) (bool, error) {
@@ -95,6 +139,31 @@ func TestSyncGivesUpOnKnownHostsHeldTooLong(t *testing.T) {
 	require.False(t, changed)
 	require.True(t, errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION),
 		"with known_hosts held past %v: %v; want access denied or a sharing violation", heldfile.MaxWait, err)
+	require.Equal(t, original, read(t, file))
+	require.Equal(t, []string{"known_hosts", "known_hosts.upterm.lock"}, entryNames(t, filepath.Dir(file)))
+	release()
+}
+
+// A Sync that gives up also waits out a program holding its temporary file,
+// as a virus scan of the new file might, and then removes it.
+func TestFailedSyncRemovesATemporaryFileHeldOpen(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "known_hosts")
+	a := hostkeys.Address{Host: "relay.example", Port: 22}
+	require.True(t, syncKeys(t, file, a, 1, key(t)))
+	original := read(t, file)
+	// known_hosts held past MaxWait makes Sync give up. Its temporary file,
+	// held from its creation until well after that, is in the way of the
+	// clean-up that follows.
+	release := holdOpen(t, file, 3*heldfile.MaxWait)
+	wait := holdNewFile(t, filepath.Dir(file), func(name string) bool { return strings.HasPrefix(name, ".known_hosts-upterm-") }, heldfile.MaxWait*3/2)
+	changed, err := lockedSync(t, file, a, 2, key(t))
+	done := time.Now()
+	require.False(t, changed)
+	require.True(t, errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION),
+		"with known_hosts held past %v: %v; want access denied or a sharing violation", heldfile.MaxWait, err)
+	releasedAt, held := wait()
+	require.True(t, held, "Sync's temporary file never appeared")
+	require.False(t, done.Before(releasedAt), "Sync returned %v before its temporary file was let go", releasedAt.Sub(done))
 	require.Equal(t, original, read(t, file))
 	require.Equal(t, []string{"known_hosts", "known_hosts.upterm.lock"}, entryNames(t, filepath.Dir(file)))
 	release()

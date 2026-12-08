@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -41,6 +42,49 @@ func holdOpen(t *testing.T, path string, limit time.Duration) (release func()) {
 	}
 	t.Cleanup(release)
 	return release
+}
+
+// holdNewFile watches dir until a file whose name matches appears, and opens
+// it as a virus scan of a new file might, without sharing delete access, for
+// hold. The returned wait stops the watch and reports when the file was let
+// go, or false if none appeared.
+func holdNewFile(t *testing.T, dir string, match func(name string) bool, hold time.Duration) (wait func() (time.Time, bool)) {
+	t.Helper()
+	stop := make(chan struct{})
+	released := make(chan time.Time, 1)
+	go func() {
+		defer close(released)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			entries, _ := os.ReadDir(dir)
+			for _, entry := range entries {
+				if !match(entry.Name()) {
+					continue
+				}
+				f, err := os.Open(filepath.Join(dir, entry.Name()))
+				if err != nil {
+					continue
+				}
+				time.Sleep(hold)
+				released <- time.Now()
+				_ = f.Close()
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	var once sync.Once
+	wait = func() (time.Time, bool) {
+		once.Do(func() { close(stop) })
+		at, ok := <-released
+		return at, ok
+	}
+	t.Cleanup(func() { _, _ = wait() })
+	return wait
 }
 
 // heldCase is a change to one state file: a save that replaces it or a
@@ -168,6 +212,46 @@ func TestStateChangesGiveUpOnAFileHeldTooLong(t *testing.T) {
 				t.Fatalf("file = %q, %v; want it unchanged, %q", data, err, original)
 			}
 			requireEntries(t, filepath.Dir(path), filepath.Base(path))
+			release()
+		})
+	}
+}
+
+// A save that gives up also waits out a program holding its temporary file,
+// as a virus scan of the new file might, and then removes it.
+func TestFailedSaveRemovesATemporaryFileHeldOpen(t *testing.T) {
+	for _, tc := range heldCases() {
+		if tc.after == "" {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			s, path := tc.setup(t)
+			dir := filepath.Dir(path)
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The file held past MaxWait makes the save give up. Its
+			// temporary file, held from its creation until well after that,
+			// is in the way of the clean-up that follows.
+			release := holdOpen(t, path, 3*heldfile.MaxWait)
+			wait := holdNewFile(t, dir, func(name string) bool { return strings.HasSuffix(name, ".tmp") }, heldfile.MaxWait*3/2)
+			err = tc.change(s)
+			done := time.Now()
+			if !errors.Is(err, windows.ERROR_ACCESS_DENIED) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+				t.Fatalf("with the file held past %v: %v; want access denied or a sharing violation", heldfile.MaxWait, err)
+			}
+			releasedAt, held := wait()
+			if !held {
+				t.Fatal("the save's temporary file never appeared")
+			}
+			if done.Before(releasedAt) {
+				t.Fatalf("the save returned %v before its temporary file was let go", releasedAt.Sub(done))
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != string(original) {
+				t.Fatalf("file = %q, %v; want it unchanged, %q", data, err, original)
+			}
+			requireEntries(t, dir, filepath.Base(path))
 			release()
 		})
 	}

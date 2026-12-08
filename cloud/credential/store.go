@@ -297,7 +297,7 @@ func openFile(root *os.Root, path string) (*os.File, fs.FileInfo, error) {
 	name := filepath.Base(path)
 	for attempt := 1; ; attempt++ {
 		info, err := root.Lstat(name)
-		checked, err := privateFile(path, info, err)
+		checked, err := privateFile(path, info, inDir(root.Name(), err))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -394,7 +394,7 @@ func (s *Store) writeFile(path string, data []byte, dirs []string) error {
 	tmp := "." + hex.EncodeToString(random) + ".tmp"
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return err
+		return inDir(root.Name(), err)
 	}
 	_, err = f.Write(data)
 	if err == nil {
@@ -404,10 +404,11 @@ func (s *Store) writeFile(path string, data []byte, dirs []string) error {
 		err = closeErr
 	}
 	if err == nil {
-		err = heldfile.Retry(func() error { return root.Rename(tmp, filepath.Base(path)) })
+		err = inDir(root.Name(), heldfile.Retry(func() error { return root.Rename(tmp, filepath.Base(path)) }))
 	}
 	if err != nil {
-		_ = root.Remove(tmp)
+		// A virus scan may be holding the new temporary file too.
+		_ = heldfile.Retry(func() error { return root.Remove(tmp) })
 		return err
 	}
 	return nil
@@ -451,12 +452,25 @@ func removeFile(path string) error {
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err == nil {
 		defer func() { _ = root.Close() }()
-		err = heldfile.Retry(func() error { return root.Remove(filepath.Base(path)) })
+		err = inDir(root.Name(), heldfile.Retry(func() error { return root.Remove(filepath.Base(path)) }))
 	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil
+}
+
+// inDir names the files in err, from an operation in a root on dir, by their
+// full paths, as an operation on the paths themselves would. The error it
+// wraps is unchanged, so errors.Is and errors.As still find it.
+func inDir(dir string, err error) error {
+	switch e := err.(type) {
+	case *os.LinkError:
+		return &os.LinkError{Op: e.Op, Old: filepath.Join(dir, e.Old), New: filepath.Join(dir, e.New), Err: e.Err}
+	case *fs.PathError:
+		return &fs.PathError{Op: e.Op, Path: filepath.Join(dir, e.Path), Err: e.Err}
+	}
+	return err
 }
 
 // checkDir reports whether dir exists, as a directory private to this user

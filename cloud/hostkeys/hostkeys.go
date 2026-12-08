@@ -243,7 +243,8 @@ func Sync(file, service string, a Address, sequence uint64, keys []ssh.PublicKey
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
+	// A virus scan may be holding the new temporary file.
+	defer func() { _ = heldfile.Retry(func() error { return os.Remove(tmp.Name()) }) }()
 	defer func() { _ = tmp.Close() }()
 	if err := tmp.Chmod(mode); err != nil {
 		return false, err
