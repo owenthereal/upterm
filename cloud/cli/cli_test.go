@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +42,9 @@ func TestMain(m *testing.M) {
 			_ = os.Unsetenv(name)
 		}
 	}
+	// Before any test gives HOME a directory of its own: the go command finds
+	// its build and module caches from there.
+	builds.env = os.Environ()
 	code := m.Run()
 	builds.mu.Lock()
 	if builds.dir != "" {
@@ -182,11 +186,13 @@ func releaseAtEnd(t *testing.T, dir *sessiondir.Dir) {
 }
 
 // builds is the commands the tests built, by package, in a directory of
-// their own.
+// their own, and the environment they are built in: the one go test ran the
+// package in, whose caches are the ones go test itself used.
 var builds struct {
 	mu   sync.Mutex
 	dir  string
 	bins map[string]string
+	env  []string
 }
 
 // built is the command at pkg, built once with this test's own toolchain and
@@ -215,7 +221,7 @@ func built(t *testing.T, pkg string) string {
 		}
 	}
 	cmd := exec.Command("go", append(args, pkg)...)
-	cmd.Env = append(os.Environ(), cgo)
+	cmd.Env = append(slices.Clip(builds.env), cgo)
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "go build %s: %s", pkg, out)
 	builds.bins[pkg] = bin

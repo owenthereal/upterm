@@ -283,7 +283,7 @@ func startOwning(t *testing.T, cmd *exec.Cmd) *onTerminal {
 
 	o := &onTerminal{foreground: &foreground{pty: ptmx, out: &lockedBuffer{}, done: make(chan int, 1)}, tty: tty, modes: modes}
 	copied := make(chan struct{})
-	go func() { defer close(copied); _, _ = io.Copy(o.out, ptmx) }()
+	go func() { defer close(copied); show(o.out, ptmx) }()
 	reported := make(chan struct{})
 	go func() {
 		defer close(reported)
@@ -323,7 +323,7 @@ func startNotOwning(t *testing.T, cmd *exec.Cmd) *onTerminal {
 	require.NoError(t, cmd.Start())
 	o := &onTerminal{foreground: &foreground{pty: ptmx, out: &lockedBuffer{}, done: make(chan int, 1)}, tty: tty, modes: modes}
 	copied := make(chan struct{})
-	go func() { defer close(copied); _, _ = io.Copy(o.out, ptmx) }()
+	go func() { defer close(copied); show(o.out, ptmx) }()
 	go func() {
 		_ = cmd.Wait()
 		o.status = cmd.ProcessState.Sys().(syscall.WaitStatus)

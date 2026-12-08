@@ -1145,6 +1145,47 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
+// cursorQuery asks a terminal where its cursor is, and cursorAnswer is a real
+// terminal's answer: at the top left.
+const cursorQuery, cursorAnswer = "\x1b[6n", "\x1b[1;1R"
+
+// screen is what a terminal shows: it passes what the program on the
+// terminal writes on to out, and answers each cursorQuery in it by typing
+// cursorAnswer at the terminal, as a real terminal does. An upterm starting
+// in a terminal's foreground asks the terminal for its background colour and
+// then for its cursor, and waits five seconds for an answer to either.
+type screen struct {
+	out      io.Writer
+	terminal io.Writer
+	// seen is how much of a cursorQuery ends what was written so far, so
+	// that a query split across writes is answered too.
+	seen int
+}
+
+func (s *screen) Write(p []byte) (int, error) {
+	for _, b := range p {
+		switch {
+		case b == cursorQuery[s.seen]:
+			s.seen++
+		case b == cursorQuery[0]:
+			s.seen = 1
+		default:
+			s.seen = 0
+		}
+		if s.seen == len(cursorQuery) {
+			s.seen = 0
+			_, _ = io.WriteString(s.terminal, cursorAnswer)
+		}
+	}
+	return s.out.Write(p)
+}
+
+// show copies what the terminal at ptmx shows to out until the terminal
+// closes, answering its cursor queries.
+func show(out io.Writer, ptmx *os.File) {
+	_, _ = io.Copy(&screen{out: out, terminal: ptmx}, ptmx)
+}
+
 // foregroundHost runs upterm host, built to trust f's service, as the
 // session name at destination work, attached to a terminal of its own, with
 // command, and stops what is left of the session when the test ends.
@@ -1165,7 +1206,7 @@ func startForeground(t *testing.T, cmd *exec.Cmd) *foreground {
 	copied := make(chan struct{})
 	go func() {
 		defer close(copied)
-		_, _ = io.Copy(fg.out, ptmx)
+		show(fg.out, ptmx)
 	}()
 	go func() {
 		_ = cmd.Wait()
