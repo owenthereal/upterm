@@ -40,9 +40,9 @@ import (
 )
 
 const (
-	testCloudSessionID   = "33333333-3333-4333-8333-333333333333"
-	testCloudDestination = "55555555-5555-4555-8555-555555555555"
-	testOtherLoginID     = "77777777-7777-4777-8777-777777777777"
+	testCloudSessionID = "33333333-3333-4333-8333-333333333333"
+	testCloudAddressID = "55555555-5555-4555-8555-555555555555"
+	testOtherLoginID   = "77777777-7777-4777-8777-777777777777"
 	// testCloudSuccessorID is the session a start that supersedes another
 	// is given.
 	testCloudSuccessorID = "88888888-8888-4888-8888-888888888888"
@@ -53,7 +53,7 @@ const (
 var testRunCapabilities = []string{"shell", "exec", "sftp", "direct-tcpip"}
 
 // What a Cloud host's banner shows comes from the delegation its placement
-// puts in its record: the destination as the address guests reach it at,
+// puts in its record: the session address as the address guests reach it at,
 // the relay the start returned, its port included whichever it is, which
 // upterm builds the SSH command and URI from, and the service's setup page,
 // with the line about verifying the relay's key there.
@@ -68,7 +68,7 @@ func TestCloudHostOutput(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateCloud(t, "")
-			saveTestProfile(t, "https://cloud.example")
+			saveTestLogin(t, "https://cloud.example")
 			useCloudTransport(t, &startAPI{answers: []startAnswer{{status: http.StatusCreated}}, port: tc.port, deadline: time.Now().Add(2 * time.Minute)})
 			p, err := startPublished(t, "https://cloud.example", "work")
 			require.NoError(t, err)
@@ -76,21 +76,21 @@ func TestCloudHostOutput(t *testing.T) {
 			require.Equal(t, "owner+work", p.GuestAddress)
 			require.Equal(t, sessiondir.DelegationDisplay{
 				Authority: "Upterm Cloud",
-				Links:     []sessiondir.DelegationLink{{Label: "Add a phone or another device", URL: "https://cloud.example/setup"}},
+				Links:     []sessiondir.DelegationLink{{Label: "Add another device", URL: "https://cloud.example/setup"}},
 				Notes:     []string{},
 			}, p.Display)
 		})
 	}
 }
 
-// A run is placed where its start reserved it: on the relay the start
-// named, trusting only the keys it pinned there, of the manifest sequence it
-// said, as fresh as the request that returned them was sent; registering as
-// the Cloud session it started, in Cloud's protocol, under the run's own
-// routing ID.
+// A run is placed where its start reserved it: on the relay the start named,
+// trusting only the keys it pinned there, of the manifest sequence it said, as
+// fresh as the request that returned them was sent; registering as the Cloud
+// session it started, in Upterm Cloud's protocol, under the run's own routing
+// ID.
 func TestPlacementTrustsTheStartsRelayKeys(t *testing.T) {
 	isolateCloud(t, "")
-	saveTestProfile(t, testCloudURL)
+	saveTestLogin(t, testCloudURL)
 	var arrived time.Time
 	useCloudTransport(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		arrived = time.Now()
@@ -127,17 +127,17 @@ func TestPlacementTrustsTheStartsRelayKeys(t *testing.T) {
 	require.Equal(t, sessiondir.DelegationAssociation{Service: testCloudURL, Account: testAccountID, Login: testLoginID}, p.Association)
 }
 
-// Cloud mode refuses the standalone options that pick a relay, trust one or
-// decide who joins, from any origin, naming the first in a fixed order, and
-// where its value came from.
-func TestCloudModeRefusesStandaloneFlags(t *testing.T) {
+// Cloud mode refuses the anonymous-session options that pick a relay, trust
+// one or decide who joins, from any origin, naming the first in a fixed
+// order, and where its value came from.
+func TestCloudModeRefusesAnonymousSessionFlags(t *testing.T) {
 	// upterm host reads an authorized_keys file before Prepare is told the
 	// run, so the file is one it can read.
 	authorizedKeysFile := filepath.Join(t.TempDir(), "authorized_keys")
 	require.NoError(t, os.WriteFile(authorizedKeysFile, ssh.MarshalAuthorizedKey(newSigner().PublicKey()), 0o600))
 	refusal := func(source string) string {
-		return "upterm: Cloud mode (--as) cannot be combined with " + source + ".\n" +
-			"Run without --as to use that standalone option.\n"
+		return "upterm: Hosting on Upterm Cloud (--as) cannot be combined with " + source + ".\n" +
+			"Run without --as to use that option.\n"
 	}
 	for _, tc := range []struct {
 		name   string
@@ -182,8 +182,8 @@ func TestCloudModeRefusesStandaloneFlags(t *testing.T) {
 	}
 }
 
-// --as needs a destination name and a Cloud service, and selects
-// Cloud only from the command line.
+// --as needs a session name and an Upterm Cloud service, and selects
+// Upterm Cloud only from the command line.
 func TestCloudModeNeedsItsService(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -191,8 +191,8 @@ func TestCloudModeNeedsItsService(t *testing.T) {
 		stderr string
 	}{
 		{"no --cloud-url", []string{"--as", "work"}, "upterm: No Upterm Cloud service is set. Run upterm login --cloud-url URL.\n"},
-		{"an invalid name", []string{"--as", "no/such", "--cloud-url", testCloudURL}, "upterm: invalid --as: give a name of up to 63 letters, digits, \".\", \"_\" or \"-\", starting with a letter or digit and not ending in \".\", such as --as work. Your account is the owner; leave it out.\n"},
-		{"a plain HTTP service", []string{"--as", "work", "--cloud-url", "http://cloud.test"}, "upterm: --cloud-url: the Cloud service must be an HTTPS origin without credentials, path, query or fragment\n"},
+		{"an invalid name", []string{"--as", "no/such", "--cloud-url", testCloudURL}, "upterm: invalid --as: give a name of up to 63 letters, digits, \".\", \"_\" or \"-\", starting with a letter or digit and not ending in \".\", such as --as work. Your username is added for you; leave it out.\n"},
+		{"a plain HTTP service", []string{"--as", "work", "--cloud-url", "http://cloud.test"}, "upterm: --cloud-url: the Upterm Cloud service must be an HTTPS origin without credentials, path, query or fragment\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateCloud(t, "")
@@ -217,7 +217,7 @@ func TestAsIsPerRun(t *testing.T) {
 			isolateCloud(t, tc.config)
 			_, stderr, _ := runBuilt(t, uptermBinary(t), tc.env, "host", "--cloud-url", testCloudURL, "--server", "ssh://127.0.0.1:1", "--accept", "--", "true")
 			require.True(t, strings.HasPrefix(stderr, strings.ReplaceAll(tc.notice, "CONFIG", utils.UptermConfigFilePath())), stderr)
-			require.NotContains(t, stderr, "Cloud mode", "a run of a destination upterm host wasn't given on its command line")
+			require.NotContains(t, stderr, "Hosting on Upterm Cloud", "a run of a session name upterm host wasn't given on its command line")
 		})
 	}
 }
@@ -247,10 +247,10 @@ type startAnswer struct {
 	drop   bool
 }
 
-// startAPI is the Cloud start endpoint, in-process: it records each request
-// and answers them in turn, the last answer repeating. A 201 with no body is
-// the reservation the request asked for, at relay.example on port (22 when
-// it is 0), ending at deadline. received, when set, is called with each
+// startAPI is the Upterm Cloud start endpoint, in-process: it records each
+// request and answers them in turn, the last answer repeating. A 201 with no
+// body is the reservation the request asked for, at relay.example on port (22
+// when it is 0), ending at deadline. received, when set, is called with each
 // request's number, from 1, before it is answered.
 type startAPI struct {
 	answers  []startAnswer
@@ -347,11 +347,11 @@ func startResultPinning(req protocol.StartRequest, relayHost string, port uint16
 	result := protocol.StartResult{
 		OperationID:         req.OperationID,
 		Session:             protocol.SessionRef{AccountID: testAccountID, SessionID: session},
-		DestinationID:       testCloudDestination,
+		AddressID:           testCloudAddressID,
 		RoutingID:           req.RoutingID,
-		CanonicalAddress:    "owner+" + req.DestinationName,
+		CanonicalAddress:    "owner+" + req.SessionName,
 		ActivationDeadline:  deadline.UTC(),
-		Protocol:            protocol.ManagedProtocol,
+		Protocol:            protocol.CloudProtocol,
 		Relay:               protocol.RelayDescriptor{Host: relayHost, Port: port, HostKeys: [][]byte{key.Marshal()}},
 		SupersededSessionID: req.SupersedeSessionID,
 	}
@@ -372,32 +372,33 @@ func testCloudRun(t *testing.T) host.Run {
 	return host.Run{RunKey: key.PublicKey(), RoutingID: strings.ToLower(rand.Text()[:20]), Command: []string{"/bin/bash", "-l"}, Capabilities: testRunCapabilities}
 }
 
-// testBroker is the Broker a Cloud run's daemon has for destination on the
-// service origin.
-func testBroker(t *testing.T, origin, destination string) host.Broker {
+// testBroker is the Broker a Cloud run's daemon has for the session name name
+// on the service origin.
+func testBroker(t *testing.T, origin, name string) host.Broker {
 	t.Helper()
 	b, err := Extension().Broker(context.Background(), command.Handoff{Payload: []byte(origin), Options: command.HostOptions{Extension: map[string]command.FlagValue{
-		"as":         {Value: destination, Source: command.SourceCommandLine},
+		"as":         {Value: name, Source: command.SourceCommandLine},
 		cloudURLFlag: {Value: origin, Source: command.SourceCommandLine},
 	}}})
 	require.NoError(t, err)
 	return b
 }
 
-// startOnce places a run as a daemon would for destination, against api,
-// and once it is placed, says it was published, as the daemon's Host does.
-func startOnce(t *testing.T, a *startAPI, destination string) (host.Placement, error) {
+// startOnce places a run as a daemon would for the session name name,
+// against api, and once it is placed, says it was published, as the daemon's
+// Host does.
+func startOnce(t *testing.T, a *startAPI, name string) (host.Placement, error) {
 	t.Helper()
 	useCloudTransport(t, a)
-	return startPublished(t, testCloudURL, destination)
+	return startPublished(t, testCloudURL, name)
 }
 
-// startPublished places a run as a daemon would for destination on the
-// service origin, through the Cloud transport the test set, and once it is
+// startPublished places a run as a daemon would for the session name name on
+// the service origin, through the Cloud transport the test set, and once it is
 // placed, says it was published, as the daemon's Host does.
-func startPublished(t *testing.T, origin, destination string) (host.Placement, error) {
+func startPublished(t *testing.T, origin, name string) (host.Placement, error) {
 	t.Helper()
-	p, err := testBroker(t, origin, destination).Place(context.Background(), testCloudRun(t))
+	p, err := testBroker(t, origin, name).Place(context.Background(), testCloudRun(t))
 	if err == nil {
 		require.NotNil(t, p.Published, "a start holds the next one off until it is published")
 		p.Published()
@@ -405,8 +406,8 @@ func startPublished(t *testing.T, origin, destination string) (host.Placement, e
 	return p, err
 }
 
-// conflictAnswer is Cloud refusing a start with code, naming the session
-// holding the destination and the login that started it.
+// conflictAnswer is Upterm Cloud refusing a start with code, naming the
+// session holding the session address and the login that started it.
 func conflictAnswer(code, session, login string) startAnswer {
 	return startAnswer{status: http.StatusConflict, body: fmt.Sprintf(`{"code":%q,"current_session_id":%q,"current_login_id":%q}`, code, session, login)}
 }
@@ -428,7 +429,7 @@ func startsOf(t *testing.T, a *startAPI) []protocol.StartRequest {
 func TestStartLostResponseReusesOperation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		isolateCloud(t, "")
-		saveTestProfile(t, testCloudURL)
+		saveTestLogin(t, testCloudURL)
 		a := &startAPI{answers: []startAnswer{{drop: true}, {status: http.StatusServiceUnavailable}, {status: http.StatusCreated}}, deadline: time.Now().Add(2 * time.Minute)}
 		p, err := startOnce(t, a, "Work")
 		require.NoError(t, err)
@@ -446,7 +447,7 @@ func TestStartLostResponseReusesOperation(t *testing.T) {
 		var req protocol.StartRequest
 		require.NoError(t, json.Unmarshal(bodies[0], &req))
 		require.Equal(t, req.OperationID, requests[0].Header.Get("Idempotency-Key"))
-		require.Equal(t, "work", req.DestinationName)
+		require.Equal(t, "work", req.SessionName)
 		require.Equal(t, "bash", req.CommandLabel, "the label names the command, not its arguments")
 		require.Equal(t, testRunCapabilities, req.Capabilities, "the run's own capabilities, as its host computed them")
 
@@ -467,12 +468,12 @@ func TestCloudStartFailureText(t *testing.T) {
 		otherLogin  = "owner+work is held by a session from an earlier or different login.\nStop that session at " + testCloudURL + ", then try again."
 		unverified  = "Could not verify local session ownership. No Cloud session was replaced."
 		changed     = "owner+work changed while starting. No session was replaced.\nRun upterm session list --cloud-url " + testCloudURL + " --all to see it, then try again."
-		expired     = "The Cloud reservation expired before startup. No command was launched. Run the host command again."
-		unknown     = "Cloud start outcome is unknown. No command was launched. Run the host command again; Cloud will check the address before starting."
-		notAccepted = "Cloud did not accept the saved login for " + testCloudURL + ". Run upterm login --cloud-url " + testCloudURL + " again."
+		expired     = "The Upterm Cloud reservation expired before startup. No command was launched. Run the host command again."
+		unknown     = "Upterm Cloud start outcome is unknown. No command was launched. Run the host command again; Upterm Cloud will check the address before starting."
+		notAccepted = "Upterm Cloud did not accept the CLI login for " + testCloudURL + ". Run upterm login --cloud-url " + testCloudURL + " again."
 	)
 	conflict := func(code, login string) startAnswer { return conflictAnswer(code, testCloudSessionID, login) }
-	ours := conflict(protocol.CodeDestinationOccupied, testLoginID)
+	ours := conflict(protocol.CodeAddressOccupied, testLoginID)
 	for _, tc := range []struct {
 		name    string
 		answers []startAnswer
@@ -481,7 +482,7 @@ func TestCloudStartFailureText(t *testing.T) {
 		// sent, when not 0, is how many starts are sent.
 		sent int
 	}{
-		{name: "occupied by another login", answers: []startAnswer{conflict(protocol.CodeDestinationOccupied, testOtherLoginID)}, want: otherLogin, sent: 1},
+		{name: "occupied by another login", answers: []startAnswer{conflict(protocol.CodeAddressOccupied, testOtherLoginID)}, want: otherLogin, sent: 1},
 		// This login's own session, not running here, is replaced, once;
 		// whatever stops that replacement is said, and nothing else is tried.
 		{name: "occupied by this login, and still once replaced", answers: []startAnswer{ours, ours}, want: unverified, sent: 2},
@@ -490,7 +491,7 @@ func TestCloudStartFailureText(t *testing.T) {
 		{name: "occupied by this login, replaced with no answer", answers: []startAnswer{ours, {drop: true}}, want: unknown, sent: 1 + startAttempts},
 		{name: "occupied by this login, naming no session", answers: []startAnswer{{status: http.StatusConflict, body: `{"code":"destination_occupied","current_login_id":"` + testLoginID + `"}`}}, want: unverified, sent: 1},
 		{name: "occupied by no login it names", answers: []startAnswer{{status: http.StatusConflict, body: `{"code":"destination_occupied"}`}}, want: unverified, sent: 1},
-		// Only an occupied destination is replaced: no other refusal, even
+		// Only an occupied session address is replaced: no other refusal, even
 		// one naming this login's own session, is sent again.
 		{name: "a different login", answers: []startAnswer{conflict(protocol.CodeDifferentLogin, testOtherLoginID)}, want: otherLogin, sent: 1},
 		{name: "a changed predecessor", answers: []startAnswer{conflict(protocol.CodePredecessorChanged, testLoginID)}, want: changed, sent: 1},
@@ -503,7 +504,7 @@ func TestCloudStartFailureText(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				isolateCloud(t, "")
-				saveTestProfile(t, testCloudURL)
+				saveTestLogin(t, testCloudURL)
 				deadline := time.Now().Add(2 * time.Minute)
 				if tc.expired {
 					deadline = time.Now()
@@ -657,14 +658,15 @@ func (f *forwarder) pipe(dst, src net.Conn) {
 	f.mu.Unlock()
 }
 
-// cloudFixture is a Cloud service for the CLI to host through: a Cloud relay
-// on loopback, behind a forwarder a test can cut, and a start endpoint over
-// loopback TLS that reserves starts there, pinning the relay's key.
+// cloudFixture is an Upterm Cloud service for the CLI to host through: a Cloud
+// relay on loopback, behind a forwarder a test can cut, and a start endpoint
+// over loopback TLS that reserves starts there, pinning the relay's key.
 //
-// The endpoint keeps the destination's binding as Cloud does: a start is
-// refused as occupied while a session is bound, naming it and this login, and
-// one superseding exactly the bound session replaces it; any other is refused
-// as changed. An operation sent again is answered as it was the first time.
+// The endpoint keeps the session address's binding as Upterm Cloud does: a
+// start is refused as occupied while a session is bound, naming it and this
+// login, and one superseding exactly the bound session replaces it; any other
+// is refused as changed. An operation sent again is answered as it was the
+// first time.
 type cloudFixture struct {
 	origin string
 	port   uint16
@@ -690,8 +692,8 @@ func (f *cloudFixture) sent() ([]protocol.StartRequest, []string) {
 	return append([]protocol.StartRequest(nil), f.starts...), append([]string(nil), f.keys...)
 }
 
-// answer is the endpoint's answer to req, sent under key, as Cloud would
-// give it, reserving at relayPort pinning relayKey.
+// answer is the endpoint's answer to req, sent under key, as Upterm Cloud
+// would give it, reserving at relayPort pinning relayKey.
 func (f *cloudFixture) answer(req protocol.StartRequest, key string, relayPort uint16, relayKey ssh.PublicKey) startAnswer {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -703,7 +705,7 @@ func (f *cloudFixture) answer(req protocol.StartRequest, key string, relayPort u
 	var a startAnswer
 	switch {
 	case req.SupersedeSessionID == "" && f.bound != "":
-		a = conflictAnswer(protocol.CodeDestinationOccupied, f.bound, testLoginID)
+		a = conflictAnswer(protocol.CodeAddressOccupied, f.bound, testLoginID)
 	case req.SupersedeSessionID != f.bound:
 		a = conflictAnswer(protocol.CodePredecessorChanged, f.bound, testLoginID)
 	default:
@@ -726,7 +728,7 @@ func startCloudService(t *testing.T) *cloudFixture {
 	key := newSigner()
 	policy := &cloudPolicy{}
 	relay := relaytest.Start(t, relaytest.Options{
-		Extensions: server.Extensions{Authority: policy, Enabled: true, Protocols: []string{protocol.ManagedProtocol}},
+		Extensions: server.Extensions{Authority: policy, Enabled: true, Protocols: []string{protocol.CloudProtocol}},
 		NodeID:     "test-machine", BootID: "55555555-5555-4555-8555-555555555555",
 		HostKeys: []ssh.Signer{key}, Hostnames: []string{"127.0.0.1"},
 	})
@@ -774,8 +776,8 @@ func (f *cloudFixture) awaitExit(t *testing.T) {
 	}, 30*time.Second, 10*time.Millisecond, "the relay was never told the command's exit")
 }
 
-// push has the relay tell the session at generation 1 that Cloud decided d
-// at revision.
+// push has the relay tell the session at generation 1 that Upterm Cloud
+// decided d at revision.
 func (f *cloudFixture) push(t *testing.T, d server.DelegatedDisposition, revision uint64) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -790,7 +792,7 @@ func (f *cloudFixture) push(t *testing.T, d server.DelegatedDisposition, revisio
 func cloudHostEnv(t *testing.T, f *cloudFixture) string {
 	t.Helper()
 	isolateCloud(t, "")
-	saveTestProfile(t, f.origin)
+	saveTestLogin(t, f.origin)
 	return os.Getenv("HOME")
 }
 
@@ -863,7 +865,7 @@ func TestNoCloudTOFU(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(stdout), &info), stdout)
 	require.Equal(t, fmt.Sprintf("ssh owner+work@127.0.0.1 -p %d", f.port), info["sshCommand"])
 	require.NotContains(t, info, "open")
-	require.Equal(t, "delegated", info["access"], "a Cloud session's guests are Cloud's to decide")
+	require.Equal(t, "delegated", info["access"], "a Cloud session's guests are Upterm Cloud's to decide")
 	require.Equal(t, map[string]any{
 		"authority":         "Upterm Cloud",
 		"service":           f.origin,
@@ -873,7 +875,7 @@ func TestNoCloudTOFU(t *testing.T) {
 		"guestAddress":      "owner+work",
 		"sshCommand":        fmt.Sprintf("ssh owner+work@127.0.0.1 -p %d", f.port),
 		"uri":               fmt.Sprintf("ssh://owner%%2Bwork@127.0.0.1:%d", f.port),
-		"links":             []any{map[string]any{"label": "Add a phone or another device", "url": f.origin + "/setup"}},
+		"links":             []any{map[string]any{"label": "Add another device", "url": f.origin + "/setup"}},
 		"notes":             []any{},
 	}, info["delegation"])
 	registrations, _ := f.policy.seen()
@@ -881,9 +883,9 @@ func TestNoCloudTOFU(t *testing.T) {
 }
 
 // bannerOf is the lines of a delegated banner a Cloud host prints for the
-// session name at destination work on f, from its title to the line about
-// verifying the relay's key: the title, the name, who decides its guests,
-// how guests reach it, and the service's setup page.
+// session name at the session address USERNAME+work on f, from its title to
+// the line about verifying the relay's key: the title, the name, who decides
+// its guests, how guests reach it, and the service's setup page.
 func bannerOf(f *cloudFixture, name string) []string {
 	return []string{
 		"Session: owner+work",
@@ -893,7 +895,7 @@ func bannerOf(f *cloudFixture, name string) []string {
 		fmt.Sprintf("ssh owner+work@127.0.0.1 -p %d", f.port),
 		"➤ URI:",
 		fmt.Sprintf("ssh://owner%%2Bwork@127.0.0.1:%d", f.port),
-		"➤ Add a phone or another device: " + f.origin + "/setup",
+		"➤ Add another device: " + f.origin + "/setup",
 	}
 }
 
@@ -923,14 +925,14 @@ func TestCloudHostOutputFromTheCommandLine(t *testing.T) {
 	f.awaitExit(t)
 	require.True(t, strings.HasPrefix(stdout, "Session: owner+work\n"), stdout)
 	requireLinesInOrder(t, stdout, bannerOf(f, "home"))
-	_, after, _ := strings.Cut(stdout, "➤ Add a phone or another device: "+f.origin+"/setup\n")
+	_, after, _ := strings.Cut(stdout, "➤ Add another device: "+f.origin+"/setup\n")
 	require.Contains(t, after, "Session home is running in the background.")
 	require.NotContains(t, stdout, "➤ Join:")
 }
 
-// What upterm host prints for a start Cloud refuses before anything is
-// launched: Cloud's own lines, each as it is, so that a command one of them
-// gives can be copied whole, and the log on a line of its own after them.
+// What upterm host prints for a start Upterm Cloud refuses before anything is
+// launched: Upterm Cloud's own lines, each as it is, so that a command one of
+// them gives can be copied whole, and the log on a line of its own after them.
 func TestCloudStartRefusalFromTheCommandLine(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -938,7 +940,7 @@ func TestCloudStartRefusalFromTheCommandLine(t *testing.T) {
 		want   string
 	}{
 		{"one line", startAnswer{status: http.StatusGone, body: `{"code":"expired"}`},
-			"The Cloud reservation expired before startup. No command was launched. Run the host command again."},
+			"The Upterm Cloud reservation expired before startup. No command was launched. Run the host command again."},
 		{"two lines", conflictAnswer(protocol.CodeDifferentLogin, testCloudSessionID, testOtherLoginID),
 			"owner+work is held by a session from an earlier or different login.\nStop that session at ORIGIN, then try again."},
 	} {
@@ -949,7 +951,7 @@ func TestCloudStartRefusalFromTheCommandLine(t *testing.T) {
 			t.Cleanup(api.Close)
 			origin, err := protocol.CanonicalServiceURL(api.URL)
 			require.NoError(t, err)
-			saveTestProfile(t, origin)
+			saveTestLogin(t, origin)
 
 			stdout, stderr, code := runBuilt(t, trustingBinary(t), []string{"UPTERMTEST_CA_FILE=" + writeCA(t, api)},
 				"host", "--name", "home", "--as", "work", "--cloud-url", origin, "--detach", "--accept", "--", "true")
@@ -983,8 +985,8 @@ func runningAs(status string) func(*sessiondir.Record, bool) bool {
 	return func(r *sessiondir.Record, held bool) bool { return held && r.Status == status && r.Delegation != nil }
 }
 
-// withdrawnHere is awaitRecord's check for a session Cloud withdrew, still
-// running here.
+// withdrawnHere is awaitRecord's check for a session Upterm Cloud withdrew,
+// still running here.
 func withdrawnHere(r *sessiondir.Record, held bool) bool {
 	return held && r.Status == sessiondir.StatusDisconnected && r.TunnelReason == sessiondir.TunnelReasonWithdrawn &&
 		r.Delegation != nil && r.Delegation.Decision == sessiondir.DecisionWithdrawn
@@ -1006,8 +1008,9 @@ func logged(t *testing.T, msg string) bool {
 	return false
 }
 
-// What upterm says when Cloud stops or withdraws a running session, where
-// its daemon says it: in its log, as the desktop notice's title and body.
+// What upterm says when Upterm Cloud stops or withdraws a running session,
+// where its daemon says it: in its log, as the desktop notice's title and
+// body.
 func TestCloudDecisionNotices(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -1031,9 +1034,9 @@ func TestCloudDecisionNotices(t *testing.T) {
 	}
 }
 
-// A Cloud session is nobody's to join with its ID: Cloud decides its guests.
-// Every view that says who can join says so, and leaves the standalone
-// "anyone" out; a standalone session's views are as they were.
+// A Cloud session is nobody's to join with its ID: Upterm Cloud decides its
+// guests. Every view that says who can join says so, and leaves the anonymous
+// session's "anyone" out; an anonymous session's views are as they were.
 func TestCloudSessionAccess(t *testing.T) {
 	f := startCloudService(t)
 	cloudHostEnv(t, f)
@@ -1067,9 +1070,9 @@ func TestCloudSessionAccess(t *testing.T) {
 	require.Contains(t, strings.Join(strings.Fields(stdout), " "), "Access: open: anyone with the session ID can join")
 }
 
-// How a withdrawn Cloud session reads where its state is shown: the hint
-// under its status says Cloud withdrew it and how to return to it, and a
-// session whose registration the relay refused says so of Cloud.
+// How a withdrawn Cloud session reads where its state is shown: the hint under
+// its status says Upterm Cloud withdrew it and how to return to it, and a
+// session whose registration the relay refused says so of Upterm Cloud.
 func TestCloudWithdrawnIsSaid(t *testing.T) {
 	t.Run("withdrawn", func(t *testing.T) {
 		f := startCloudService(t)
@@ -1186,9 +1189,9 @@ func show(out io.Writer, ptmx *os.File) {
 	_, _ = io.Copy(&screen{out: out, terminal: ptmx}, ptmx)
 }
 
-// foregroundHost runs upterm host, built to trust f's service, as the
-// session name at destination work, attached to a terminal of its own, with
-// command, and stops what is left of the session when the test ends.
+// foregroundHost runs upterm host, built to trust f's service, as the session
+// name at the session address USERNAME+work, attached to a terminal of its
+// own, with command, and stops what is left of the session when the test ends.
 func (f *cloudFixture) foregroundHost(t *testing.T, name string, command ...string) *foreground {
 	t.Helper()
 	cmd := exec.Command(trustingBinary(t), append([]string{"host", "--name", name, "--as", "work", "--cloud-url", f.origin, "--accept", "--"}, command...)...)
@@ -1274,8 +1277,8 @@ func stopAtEndNow(t *testing.T, name string) {
 }
 
 // What a foreground Cloud host says as its terminal lets go, from what the
-// record of its launch confirms: Cloud's stop in place of the generic one,
-// and Cloud's withdrawal of a session that goes on running.
+// record of its launch confirms: Upterm Cloud's stop in place of the generic
+// one, and Upterm Cloud's withdrawal of a session that goes on running.
 func TestCloudEndLines(t *testing.T) {
 	const (
 		withdrawal = "upterm: Upterm Cloud withdrew remote access. The command is still running locally as s.\n" +
@@ -1290,7 +1293,7 @@ func TestCloudEndLines(t *testing.T) {
 		detach bool
 		want   string
 	}{
-		{"stopped by Cloud", server.DelegatedDisposition_DELEGATED_STOPPED, false, "upterm: Upterm Cloud stopped the session. Terminating the hosted command."},
+		{"stopped by Upterm Cloud", server.DelegatedDisposition_DELEGATED_STOPPED, false, "upterm: Upterm Cloud stopped the session. Terminating the hosted command."},
 		{"detached once withdrawn", server.DelegatedDisposition_DELEGATED_WITHDRAWN, true, detached + "\n" + withdrawal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1314,8 +1317,8 @@ func TestCloudEndLines(t *testing.T) {
 }
 
 // session info and session current of a running Cloud session, from the
-// command line: who can join is Cloud's, and session info's JSON carries the
-// Cloud session as host --detach -o json does.
+// command line: who can join is Upterm Cloud's, and session info's JSON
+// carries the Cloud session as host --detach -o json does.
 func TestCloudSessionInfo(t *testing.T) {
 	f := startCloudService(t)
 	cloudHostEnv(t, f)
@@ -1352,9 +1355,9 @@ func TestCloudSessionInfo(t *testing.T) {
 	f.awaitExit(t)
 }
 
-// startHostProcess starts a Cloud host of the session name, as destination
-// work on f, in the background, and returns once its session runs. The test
-// stops it, if nothing has, on its way out.
+// startHostProcess starts a Cloud host of the session name, at the session
+// address USERNAME+work on f, in the background, and returns once its session
+// runs. The test stops it, if nothing has, on its way out.
 func startHostProcess(t *testing.T, f *cloudFixture, name string) {
 	t.Helper()
 	stdout, stderr, code := f.cloudHost(t, name, "--detach", "--accept", "--", "cat")
@@ -1403,14 +1406,14 @@ func setRecordPid(t *testing.T, name string, pid int) {
 	require.NoError(t, os.WriteFile(path, raw, 0o600))
 }
 
-// runningFirst is what a start says of destination work while the session
-// first is running here as it.
+// runningFirst is what a start says of the session address USERNAME+work while
+// the session first is running here as it.
 const runningFirst = "owner+work is already running on this computer as first.\nStop it with: upterm session stop first"
 
-// A Cloud destination running here, ready or reconnecting to its relay, is
-// never replaced: a start of it says where it runs and sends Cloud nothing.
-// One that turns up only once Cloud has named this login's session there is
-// found all the same, before anything replaces it.
+// A session address running here, ready or reconnecting to its relay, is never
+// replaced: a start of it says where it runs and sends Upterm Cloud nothing.
+// One that turns up only once Upterm Cloud has named this login's session
+// there is found all the same, before anything replaces it.
 func TestLiveReconnectingProcessBlocksSupersede(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -1431,14 +1434,14 @@ func TestLiveReconnectingProcessBlocksSupersede(t *testing.T) {
 			_, err := startPublished(t, f.origin, "work")
 			require.EqualError(t, err, runningFirst)
 			starts, _ := f.sent()
-			require.Len(t, starts, 1, "a start of a destination running here sends Cloud nothing")
+			require.Len(t, starts, 1, "a start of a session address running here sends Upterm Cloud nothing")
 		})
 	}
 
-	t.Run("found once Cloud named this login's session", func(t *testing.T) {
+	t.Run("found once Upterm Cloud named this login's session", func(t *testing.T) {
 		isolateCloud(t, "")
-		saveTestProfile(t, testCloudURL)
-		a := &startAPI{answers: []startAnswer{conflictAnswer(protocol.CodeDestinationOccupied, testCloudSessionID, testLoginID)}}
+		saveTestLogin(t, testCloudURL)
+		a := &startAPI{answers: []startAnswer{conflictAnswer(protocol.CodeAddressOccupied, testCloudSessionID, testLoginID)}}
 		a.received = func(n int) {
 			if n != 1 {
 				return
@@ -1460,7 +1463,8 @@ func TestLiveReconnectingProcessBlocksSupersede(t *testing.T) {
 // A Cloud host killed with -9, or gone with a reboot, holds nothing: its
 // record still says ready, after a reboot under a pid some live process has
 // now, and the next start replaces exactly the session it held, as an
-// operation of its own once Cloud has said the destination is occupied.
+// operation of its own once Upterm Cloud has said the session address is
+// occupied.
 func TestRebootAndKillReleaseOwnership(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -1489,7 +1493,7 @@ func TestRebootAndKillReleaseOwnership(t *testing.T) {
 			require.NoError(t, err)
 			starts, keys := f.sent()
 			require.Len(t, starts, 3)
-			require.Empty(t, starts[1].SupersedeSessionID, "a start asks for the destination as it is first")
+			require.Empty(t, starts[1].SupersedeSessionID, "a start asks for the session address as it is first")
 			require.Equal(t, rec.Delegation.ExternalSessionID, starts[2].SupersedeSessionID, "and replaces exactly the session the dead host held")
 			require.NotEqual(t, keys[1], keys[2], "the replacement is an operation of its own")
 			require.Equal(t, rec.Delegation.ExternalSessionID, p.Association.SupersededSessionID)
@@ -1499,10 +1503,10 @@ func TestRebootAndKillReleaseOwnership(t *testing.T) {
 }
 
 // A host started again after its process died is a new operation with a new
-// run key: nothing of the dead process's start is sent again. Cloud finds the
-// destination occupied by the session the dead process held, and the new host
-// replaces it under one more operation of its own and its own run key, and
-// keeps it in the record.
+// run key: nothing of the dead process's start is sent again. Upterm Cloud
+// finds the session address occupied by the session the dead process held, and
+// the new host replaces it under one more operation of its own and its own run
+// key, and keeps it in the record.
 func TestCrashRecoveryUsesNewOperation(t *testing.T) {
 	f := startCloudService(t)
 	cloudHostEnv(t, f)
@@ -1548,13 +1552,13 @@ func TestCrashRecoveryUsesNewOperation(t *testing.T) {
 	require.Equal(t, testCloudSessionID, delegation["supersededSessionId"])
 }
 
-// Two starts of one destination under one login: the second waits until the
-// first has published its session where a start looks, however long that
-// takes, then finds it running here and sends Cloud nothing.
+// Two starts of one session address under one login: the second waits until
+// the first has published its session where a start looks, however long that
+// takes, then finds it running here and sends Upterm Cloud nothing.
 func TestStartPublicationSerialized(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		isolateCloud(t, "")
-		saveTestProfile(t, testCloudURL)
+		saveTestLogin(t, testCloudURL)
 		release := make(chan struct{})
 		a := &startAPI{answers: []startAnswer{{status: http.StatusCreated}}, deadline: time.Now().Add(2 * time.Hour)}
 		a.received = func(n int) {
@@ -1579,7 +1583,7 @@ func TestStartPublicationSerialized(t *testing.T) {
 			first, firstErr = b.Place(context.Background(), firstRun)
 		}()
 		synctest.Wait()
-		require.Len(t, startsOf(t, a), 1, "the first start is waiting on Cloud")
+		require.Len(t, startsOf(t, a), 1, "the first start is waiting on Upterm Cloud")
 		go func() {
 			defer close(secondDone)
 			_, secondErr = b.Place(context.Background(), secondRun)
@@ -1605,19 +1609,19 @@ func TestStartPublicationSerialized(t *testing.T) {
 		first.Published()
 		<-secondDone
 		require.EqualError(t, secondErr, runningFirst)
-		require.Len(t, startsOf(t, a), 1, "the second start sent Cloud nothing")
+		require.Len(t, startsOf(t, a), 1, "the second start sent Upterm Cloud nothing")
 	})
 }
 
 // A replacement whose answer is lost is sent again, byte for byte, under its
 // own operation, by the invocation that sent it: never the refused start's
-// operation, and only ever naming the session Cloud named.
+// operation, and only ever naming the session Upterm Cloud named.
 func TestSupersedeLostResponse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		isolateCloud(t, "")
-		saveTestProfile(t, testCloudURL)
+		saveTestLogin(t, testCloudURL)
 		a := &startAPI{answers: []startAnswer{
-			conflictAnswer(protocol.CodeDestinationOccupied, testCloudSessionID, testLoginID),
+			conflictAnswer(protocol.CodeAddressOccupied, testCloudSessionID, testLoginID),
 			{drop: true}, {status: http.StatusServiceUnavailable}, {status: http.StatusCreated},
 		}, deadline: time.Now().Add(2 * time.Minute)}
 		p, err := startOnce(t, a, "work")
@@ -1637,17 +1641,18 @@ func TestSupersedeLostResponse(t *testing.T) {
 			require.Equal(t, replacement.OperationID, requests[i].Header.Get("Idempotency-Key"))
 		}
 		// Beyond its operation and the session it names, the replacement is
-		// the start Cloud refused: this run's key, route, label and
+		// the start Upterm Cloud refused: this run's key, route, label and
 		// capabilities.
 		refused.OperationID, refused.SupersedeSessionID = replacement.OperationID, replacement.SupersedeSessionID
 		require.Equal(t, refused, replacement)
 	})
 }
 
-// A start that can't tell whether a session running here is the destination
-// replaces nothing, and says so: a running session's record can't be read,
-// its lock can't be tested, or the start lock itself can't be had, whether
-// before Cloud is asked or once Cloud has named this login's session.
+// A start that can't tell whether a session running here is at the session
+// address replaces nothing, and says so: a running session's record can't be
+// read, its lock can't be tested, or the start lock itself can't be had,
+// whether before Upterm Cloud is asked or once Upterm Cloud has named this
+// login's session.
 func TestUnverifiedOwnershipReplacesNothing(t *testing.T) {
 	const unverified = "Could not verify local session ownership. No Cloud session was replaced."
 	unreadable := func(t *testing.T) {
@@ -1673,13 +1678,13 @@ func TestUnverifiedOwnershipReplacesNothing(t *testing.T) {
 			require.NoError(t, os.MkdirAll(filepath.Join(utils.UptermStateDir(), "delegated"), 0o700))
 			require.NoError(t, os.WriteFile(filepath.Join(utils.UptermStateDir(), "delegated", "locks"), nil, 0o600))
 		}},
-		{name: "a record can't be parsed once Cloud named this login's session", onFirst: unreadable, sent: 1},
+		{name: "a record can't be parsed once Upterm Cloud named this login's session", onFirst: unreadable, sent: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateCloud(t, "")
-			saveTestProfile(t, testCloudURL)
+			saveTestLogin(t, testCloudURL)
 			a := &startAPI{answers: []startAnswer{
-				conflictAnswer(protocol.CodeDestinationOccupied, testCloudSessionID, testLoginID), {status: http.StatusCreated},
+				conflictAnswer(protocol.CodeAddressOccupied, testCloudSessionID, testLoginID), {status: http.StatusCreated},
 			}, deadline: time.Now().Add(2 * time.Minute)}
 			if tc.before != nil {
 				tc.before(t)

@@ -54,7 +54,7 @@ func remoteSessions(cloudURL *pflag.Flag) func(context.Context, io.Writer) ([]co
 		if err != nil {
 			return nil, err
 		}
-		unavailable := cloudMessage("The sessions on your other computers could not be listed: Cloud is unavailable or refused.")
+		unavailable := cloudMessage("The sessions on your other computers could not be listed: Upterm Cloud is unavailable or refused.")
 		p, err := credential.New(utils.UptermStateDir()).Load(origin)
 		if errors.Is(err, credential.ErrNotFound) {
 			return nil, notLoggedIn()
@@ -70,7 +70,7 @@ func remoteSessions(cloudURL *pflag.Flag) func(context.Context, io.Writer) ([]co
 			if err != nil {
 				var apiErr *client.APIError
 				if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized {
-					return nil, cloudMessage("Cloud did not accept the saved login for " + origin + ", so the sessions on your other computers are not listed. Run " + hint("upterm login", "", origin) + " again.")
+					return nil, cloudMessage("Upterm Cloud did not accept the CLI login for " + origin + ", so the sessions on your other computers are not listed. Run " + hint("upterm login", "", origin) + " again.")
 				}
 				return nil, unavailable
 			}

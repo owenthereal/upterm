@@ -1,5 +1,5 @@
 // Package hostkeys keeps upterm's own lines in an OpenSSH known_hosts file:
-// the host keys a Cloud service publishes for its relay.
+// the host keys an Upterm Cloud service publishes for its relay.
 package hostkeys
 
 import (

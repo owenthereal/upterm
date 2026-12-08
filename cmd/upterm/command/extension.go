@@ -129,7 +129,7 @@ type Prepared struct {
 	// --name is.
 	DefaultName string
 	// Notices are lines upterm prints on stderr, each after "upterm: ", in
-	// the process an operator runs upterm host in, before the run starts.
+	// the process a person runs upterm host in, before the run starts.
 	Notices []string
 	// NormalizeName, if set, is applied to the name --name gives, and every
 	// one upterm draws, but not to DefaultName. Its result must be a

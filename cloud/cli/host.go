@@ -25,16 +25,16 @@ import (
 	"github.com/owenthereal/upterm/utils"
 )
 
-// The names of the Cloud flags on upterm host.
+// The names of the Upterm Cloud flags on upterm host.
 const (
 	asFlag       = "as"
 	cloudURLFlag = "cloud-url"
 )
 
-// cloudModeConflicts is every standalone option Cloud mode replaces, in the
-// order a refusal names the first one supplied: the relay and how it is
-// trusted, then who may join, the per-service user flags last, in the order
-// of their names. flags is upterm host's, as Prepare is told them.
+// cloudModeConflicts is every anonymous-session option Cloud mode replaces,
+// in the order a refusal names the first one supplied: the relay and how it
+// is trusted, then who may join, the per-service user flags last, in the
+// order of their names. flags is upterm host's, as Prepare is told them.
 func cloudModeConflicts(flags map[string]command.FlagValue) []string {
 	names := []string{"server", "known-hosts", "skip-host-key-check", "proxy", "authorized-keys", "authorized-user"}
 	// Derived, as upterm's own list of them is: a per-service flag missing
@@ -51,8 +51,9 @@ func cloudModeConflicts(flags map[string]command.FlagValue) []string {
 
 // prepare is upterm host's decision, in the process it runs in, about a run:
 // a Cloud run exactly when --as is given, whose flags are checked
-// before anything starts: no standalone option on the command line, a name,
-// and a Cloud service. Standalone settings from env or config are ignored.
+// before anything starts: no anonymous-session option on the command line, a
+// name, and an Upterm Cloud service. Anonymous-session settings from env or
+// config are ignored.
 func prepare(ctx context.Context, opts command.HostOptions) (command.Prepared, error) {
 	as := opts.Extension[asFlag]
 	if as.Source != command.SourceCommandLine {
@@ -68,8 +69,8 @@ func prepare(ctx context.Context, opts command.HostOptions) (command.Prepared, e
 			continue
 		}
 		if v.Source == command.SourceCommandLine {
-			return command.Prepared{}, cloudMessage("Cloud mode (--as) cannot be combined with " + flagSource(name, v.Source) + ".\n" +
-				"Run without --as to use that standalone option.")
+			return command.Prepared{}, cloudMessage("Hosting on Upterm Cloud (--as) cannot be combined with " + flagSource(name, v.Source) + ".\n" +
+				"Run without --as to use that option.")
 		}
 		notices = append(notices, "ignoring "+flagSource(name, v.Source)+": this session is hosted through Upterm Cloud (--as)")
 	}
@@ -92,11 +93,11 @@ func prepare(ctx context.Context, opts command.HostOptions) (command.Prepared, e
 
 // errAsName refuses an --as that is not a name, saying what one is without
 // repeating the value given.
-const errAsName = cloudMessage(`invalid --as: give a name of up to 63 letters, digits, ".", "_" or "-", starting with a letter or digit and not ending in ".", such as --as work. Your account is the owner; leave it out.`)
+const errAsName = cloudMessage(`invalid --as: give a name of up to 63 letters, digits, ".", "_" or "-", starting with a letter or digit and not ending in ".", such as --as work. Your username is added for you; leave it out.`)
 
 // asName is the name --as gives, normalized, or errAsName.
 func asName(value string) (string, error) {
-	name, err := protocol.NormalizeDestination(value)
+	name, err := protocol.NormalizeSessionName(value)
 	if err != nil {
 		return "", errAsName
 	}
@@ -124,15 +125,15 @@ const (
 	// startRetryWait is how long an invocation waits before it sends a start
 	// again.
 	startRetryWait = 2 * time.Second
-	// runningCheckTimeout bounds each look for a session running here as the
-	// destination: one that can't be made in that long is one that can't
+	// runningCheckTimeout bounds each look for a session running here at the
+	// session address: one that can't be made in that long is one that can't
 	// tell.
 	runningCheckTimeout = 5 * time.Second
 )
 
 var (
-	errReservationExpired = cloudMessage("The Cloud reservation expired before startup. No command was launched. Run the host command again.")
-	errStartUnknown       = cloudMessage("Cloud start outcome is unknown. No command was launched. Run the host command again; Cloud will check the address before starting.")
+	errReservationExpired = cloudMessage("The Upterm Cloud reservation expired before startup. No command was launched. Run the host command again.")
+	errStartUnknown       = cloudMessage("Upterm Cloud start outcome is unknown. No command was launched. Run the host command again; Upterm Cloud will check the address before starting.")
 	errOwnershipUnchecked = cloudMessage("Could not verify local session ownership. No Cloud session was replaced.")
 )
 
@@ -141,11 +142,11 @@ var (
 // line about it under the ways in.
 const (
 	cloudAuthority = "Upterm Cloud"
-	setupLinkLabel = "Add a phone or another device"
+	setupLinkLabel = "Add another device"
 )
 
 // broker places a Cloud run's daemon's run: it reserves a Cloud session for
-// it at its destination, on its service, with the login saved for that
+// it at its session address, on its service, with the CLI login for that
 // service.
 type broker struct {
 	origin string
@@ -174,63 +175,63 @@ func newBroker(ctx context.Context, h command.Handoff) (host.Broker, error) {
 // couldn't learn is sent again, unchanged, by the same invocation; every
 // invocation is an operation of its own.
 //
-// A session running here as the destination is never replaced: a start
+// A session running here at the session address is never replaced: a start
 // looks for one first, and for as long as it looks, and until its own
-// session is published where the next start looks, it holds the
-// destination's start lock, so two starts can't each find none. When Cloud
-// answers that this login's own session holds the destination and none is
+// session is published where the next start looks, it holds the session
+// address's start lock, so two starts can't each find none. When Upterm Cloud
+// answers that this login's own session holds the session address and none is
 // running here, that session's process is gone, and the start replaces it,
 // as an operation of its own naming exactly that session.
 func (b *broker) Place(ctx context.Context, run host.Run) (host.Placement, error) {
 	stateRoot := utils.UptermStateDir()
-	profile, err := credential.New(stateRoot).Load(b.origin)
+	login, err := credential.New(stateRoot).Load(b.origin)
 	if errors.Is(err, credential.ErrNotFound) {
 		return host.Placement{}, cloudMessage(fmt.Sprintf("Not logged in to %s. Run %s first.", b.origin, hint("upterm login", "", b.origin)))
 	}
 	if err != nil {
 		return host.Placement{}, err
 	}
-	lock, err := sessiondir.LockDelegatedStart(ctx, stateRoot, b.origin, profile.AccountID, b.name)
+	lock, err := sessiondir.LockDelegatedStart(ctx, stateRoot, b.origin, login.AccountID, b.name)
 	if err != nil {
 		if ctx.Err() != nil {
 			return host.Placement{}, err
 		}
-		b.logger.Warn("could not take the Cloud destination's start lock", "error", err)
+		b.logger.Warn("could not take the session address's start lock", "error", err)
 		return host.Placement{}, errOwnershipUnchecked
 	}
-	started, err := startUnlessRunning(ctx, b.client, b.origin, profile, b.name, run, b.logger)
+	started, err := startUnlessRunning(ctx, b.client, b.origin, login, b.name, run, b.logger)
 	if err != nil {
 		_ = lock.Release()
 		return host.Placement{}, err
 	}
-	p := cloudPlacement(b.origin, profile, started)
+	p := cloudPlacement(b.origin, login, started)
 	p.Published = func() { _ = lock.Release() }
 	return p, nil
 }
 
-// cloudStart is a start Cloud committed, and when the request it answered
-// was sent.
+// cloudStart is a start Upterm Cloud committed, and when the request it
+// answered was sent.
 type cloudStart struct {
 	result protocol.StartResult
 	sentAt time.Time
 }
 
-// cloudPlacement is where start placed a run of profile's login on origin:
+// cloudPlacement is where start placed a run of login on origin:
 // the relay it reserved and the keys it pins there, the Cloud session, the
 // address guests reach it at, and what its record shows.
-func cloudPlacement(origin string, profile credential.Profile, start cloudStart) host.Placement {
+func cloudPlacement(origin string, login credential.Login, start cloudStart) host.Placement {
 	r := start.result
 	return host.Placement{
 		RoutingID:    r.RoutingID,
 		Relay:        net.JoinHostPort(r.Relay.Host, strconv.Itoa(int(r.Relay.Port))),
 		Trust:        host.InitialTrust{Keys: r.Relay.HostKeys, Sequence: r.RelayManifestSequence, SentAt: start.sentAt},
-		Protocol:     protocol.ManagedProtocol,
+		Protocol:     protocol.CloudProtocol,
 		ExternalID:   r.Session.SessionID,
 		GuestAddress: r.CanonicalAddress,
 		Association: sessiondir.DelegationAssociation{
 			Service:             origin,
 			Account:             r.Session.AccountID,
-			Login:               profile.LoginID,
+			Login:               login.LoginID,
 			SupersededSessionID: r.SupersededSessionID,
 		},
 		Display: sessiondir.DelegationDisplay{
@@ -241,13 +242,13 @@ func cloudPlacement(origin string, profile credential.Profile, start cloudStart)
 	}
 }
 
-// startUnlessRunning starts name for run with profile's login on origin,
-// unless a session running here is name already. A start Cloud refuses as
-// occupied by this login's own session, which nothing running here is, is
-// sent once more as a new operation superseding exactly that session. That
-// is the whole of it: whatever Cloud answers then is what this start says.
-func startUnlessRunning(ctx context.Context, c *client.Client, origin string, profile credential.Profile, name string, run host.Run, logger *slog.Logger) (cloudStart, error) {
-	if err := notRunningHere(ctx, origin, profile, name, logger); err != nil {
+// startUnlessRunning starts name for run with login on origin, unless a
+// session running here is name already. A start Upterm Cloud refuses as
+// occupied by this login's own session, which nothing running here is, is sent
+// once more as a new operation superseding exactly that session. That is the
+// whole of it: whatever Upterm Cloud answers then is what this start says.
+func startUnlessRunning(ctx context.Context, c *client.Client, origin string, login credential.Login, name string, run host.Run, logger *slog.Logger) (cloudStart, error) {
+	if err := notRunningHere(ctx, origin, login, name, logger); err != nil {
 		return cloudStart{}, err
 	}
 	operation, err := newOperationID()
@@ -256,21 +257,21 @@ func startUnlessRunning(ctx context.Context, c *client.Client, origin string, pr
 	}
 	request := protocol.StartRequest{
 		OperationID:       operation,
-		DestinationName:   name,
+		SessionName:       name,
 		RunPublicKey:      run.RunKey.Marshal(),
 		RoutingID:         run.RoutingID,
 		CommandLabel:      commandLabel(run.Command),
 		ForceCommandLabel: commandLabel(run.ForceCommand),
 		Capabilities:      run.Capabilities,
 	}
-	started, err := startCloudSession(ctx, c, profile, request, logger)
+	started, err := startCloudSession(ctx, c, login, request, logger)
 	var occupied *client.APIError
-	if errors.As(err, &occupied) && occupied.Code == protocol.CodeDestinationOccupied &&
-		occupied.CurrentLoginID == profile.LoginID && occupied.CurrentSessionID != "" {
+	if errors.As(err, &occupied) && occupied.Code == protocol.CodeAddressOccupied &&
+		occupied.CurrentLoginID == login.LoginID && occupied.CurrentSessionID != "" {
 		// Looked for again, though the lock has been held since the first
 		// look: what is replaced is only ever a session nothing here was
 		// found running as, the moment before.
-		if err := notRunningHere(ctx, origin, profile, name, logger); err != nil {
+		if err := notRunningHere(ctx, origin, login, name, logger); err != nil {
 			return cloudStart{}, err
 		}
 		if request.OperationID, err = newOperationID(); err != nil {
@@ -278,21 +279,21 @@ func startUnlessRunning(ctx context.Context, c *client.Client, origin string, pr
 		}
 		request.SupersedeSessionID = occupied.CurrentSessionID
 		logger.Info("superseding this login's Cloud session, which nothing running here is", "superseded", occupied.CurrentSessionID)
-		started, err = startCloudSession(ctx, c, profile, request, logger)
+		started, err = startCloudSession(ctx, c, login, request, logger)
 	}
 	if err != nil {
-		return cloudStart{}, startError(err, origin, profile, name)
+		return cloudStart{}, startError(err, origin, login, name)
 	}
 	return started, nil
 }
 
-// notRunningHere is nil when no session running here is the destination name
-// of profile's account on origin, whichever login started it. When one is,
+// notRunningHere is nil when no session running here is at the session address
+// name of login's account on origin, whichever login started it. When one is,
 // it is the conflict naming that session; when that can't be told, because a
 // running session's record can't be read or its lock tested, it is
-// errOwnershipUnchecked. Running is what sessiondir.LiveDelegatedSessions
-// says it is: a held lock, never a record's status or pid.
-func notRunningHere(ctx context.Context, origin string, profile credential.Profile, name string, logger *slog.Logger) error {
+// errOwnershipUnchecked. Running is what sessiondir.LiveDelegatedSessions says
+// it is: a held lock, never a record's status or pid.
+func notRunningHere(ctx context.Context, origin string, login credential.Login, name string, logger *slog.Logger) error {
 	checkCtx, cancel := context.WithTimeout(ctx, runningCheckTimeout)
 	defer cancel()
 	live, err := sessiondir.LiveDelegatedSessions(checkCtx, utils.UptermStateDir())
@@ -300,43 +301,43 @@ func notRunningHere(ctx context.Context, origin string, profile credential.Profi
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		logger.Warn("could not tell whether a session running here is the Cloud destination", "error", err)
+		logger.Warn("could not tell whether a session running here is at the session address", "error", err)
 		return errOwnershipUnchecked
 	}
 	for _, rec := range live {
-		if rec.Delegation.Service != origin || rec.Delegation.Account != profile.AccountID {
+		if rec.Delegation.Service != origin || rec.Delegation.Account != login.AccountID {
 			continue
 		}
 		address, err := protocol.ParseAddress(rec.Delegation.GuestAddress)
-		if err != nil || address.Kind != protocol.NamedAddress {
-			logger.Warn("a session running here names a Cloud address upterm can't read", "session", rec.Name)
+		if err != nil || address.Kind != protocol.SessionAddress {
+			logger.Warn("a session running here names a session address upterm can't read", "session", rec.Name)
 			return errOwnershipUnchecked
 		}
-		if address.Destination == name {
-			return cloudMessage(destinationAddress(profile, name) + " is already running on this computer as " + rec.Name + ".\n" +
+		if address.Name == name {
+			return cloudMessage(sessionAddress(login, name) + " is already running on this computer as " + rec.Name + ".\n" +
 				"Stop it with: upterm session stop " + rec.Name)
 		}
 	}
 	return nil
 }
 
-// destinationAddress is the address name has under profile's owner.
-func destinationAddress(profile credential.Profile, name string) string {
-	owner, _ := protocol.NormalizeUsername(profile.Username)
-	return owner + "+" + name
+// sessionAddress is the session address name has under login's username.
+func sessionAddress(login credential.Login, name string) string {
+	username, _ := protocol.NormalizeUsername(login.Username)
+	return username + "+" + name
 }
 
 // startCloudSession sends request, and sends it again, unchanged, after an
 // outcome it couldn't learn, startAttempts times at most. The start it
 // returns is sent at the time the request that committed it was.
-func startCloudSession(ctx context.Context, c *client.Client, profile credential.Profile, request protocol.StartRequest, logger *slog.Logger) (cloudStart, error) {
+func startCloudSession(ctx context.Context, c *client.Client, login credential.Login, request protocol.StartRequest, logger *slog.Logger) (cloudStart, error) {
 	for attempt := 1; ; attempt++ {
 		sentAt := time.Now()
-		result, err := c.Start(ctx, profile.AccountID, profile.Credential, request)
+		result, err := c.Start(ctx, login.AccountID, login.Credential, request)
 		if err == nil || !startUnknown(err) || ctx.Err() != nil || attempt == startAttempts {
 			return cloudStart{result: result, sentAt: sentAt}, err
 		}
-		logger.Warn("the Cloud start's outcome is unknown; sending the same start again", "attempt", attempt, "error", err)
+		logger.Warn("the Upterm Cloud start's outcome is unknown; sending the same start again", "attempt", attempt, "error", err)
 		if err := sleepContext(ctx, startRetryWait); err != nil {
 			return cloudStart{}, err
 		}
@@ -344,7 +345,7 @@ func startCloudSession(ctx context.Context, c *client.Client, profile credential
 }
 
 // startUnknown is a start whose outcome is unknown: no complete answer, an
-// answer this client can't use, or a service failing. Cloud may have
+// answer this client can't use, or a service failing. Upterm Cloud may have
 // committed it, and answers the same start sent again with what it committed.
 func startUnknown(err error) bool {
 	var apiErr *client.APIError
@@ -355,25 +356,26 @@ func startUnknown(err error) bool {
 }
 
 // startError says what a failed start means, in upterm's words: never a
-// response body. name is the normalized destination, and the address a
-// conflict names is the profile's owner's.
-func startError(err error, origin string, profile credential.Profile, name string) error {
-	address := destinationAddress(profile, name)
+// response body. name is the normalized session name, and the address a
+// conflict names is under login's username.
+func startError(err error, origin string, login credential.Login, name string) error {
+	address := sessionAddress(login, name)
 	belongsElsewhere := cloudMessage(address + " is held by a session from an earlier or different login.\n" +
 		"Stop that session at " + origin + ", then try again.")
-	notAccepted := cloudMessage(fmt.Sprintf("Cloud did not accept the saved login for %s. Run %s again.", origin, hint("upterm login", "", origin)))
+	notAccepted := cloudMessage(fmt.Sprintf("Upterm Cloud did not accept the CLI login for %s. Run %s again.", origin, hint("upterm login", "", origin)))
 	var apiErr *client.APIError
 	switch {
 	case errors.Is(err, client.ErrReservationExpired):
 		return errReservationExpired
 	case errors.As(err, &apiErr):
 		switch apiErr.Code {
-		case protocol.CodeDestinationOccupied:
+		case protocol.CodeAddressOccupied:
 			// Another login's session is the only occupant this can say is
-			// someone else's. This login's own reaches here only when Cloud
-			// named no session to supersede, or still found the destination
-			// occupied once one was: nothing here can say whose that is.
-			if apiErr.CurrentLoginID != "" && apiErr.CurrentLoginID != profile.LoginID {
+			// someone else's. This login's own reaches here only when
+			// Upterm Cloud named no session to supersede, or still found the
+			// address occupied once one was: nothing here can say whose that
+			// is.
+			if apiErr.CurrentLoginID != "" && apiErr.CurrentLoginID != login.LoginID {
 				return belongsElsewhere
 			}
 			return errOwnershipUnchecked
@@ -393,15 +395,15 @@ func startError(err error, origin string, profile credential.Profile, name strin
 		case code >= http.StatusInternalServerError:
 			return errStartUnknown
 		}
-		return cloudMessage(fmt.Sprintf("Cloud refused to start the session (HTTP %d). No command was launched.", apiErr.StatusCode))
+		return cloudMessage(fmt.Sprintf("Upterm Cloud refused to start the session (HTTP %d). No command was launched.", apiErr.StatusCode))
 	case startUnknown(err):
 		return errStartUnknown
 	}
 	return err
 }
 
-// newOperationID is a random version 4 UUID, in the one spelling Cloud
-// accepts.
+// newOperationID is a random version 4 UUID, in the one spelling
+// Upterm Cloud accepts.
 func newOperationID() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -412,10 +414,10 @@ func newOperationID() (string, error) {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
 }
 
-// maxCommandLabel is the longest label Cloud takes.
+// maxCommandLabel is the longest label Upterm Cloud takes.
 const maxCommandLabel = 128
 
-// commandLabel is how Cloud shows command: its program's name, with no
+// commandLabel is how Upterm Cloud shows command: its program's name, with no
 // directory, no argument and nothing unprintable, cut to what a label holds.
 // "" for no command.
 func commandLabel(command []string) string {

@@ -13,20 +13,21 @@ import (
 	"github.com/spf13/pflag"
 )
 
-// whoamiCmd confirms the saved login without changing its local profile.
+// whoamiCmd confirms the CLI login without changing its local copy.
 func whoamiCmd(cloudURL *pflag.Flag) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "whoami",
-		Short: "Show the saved Upterm Cloud login",
-		Long: `Confirm the saved login with Upterm Cloud and show its account, service,
-login label and expiry. If Cloud cannot confirm it, show the saved values.
+		Short: "Show the Upterm Cloud CLI login",
+		Long: `Confirm the CLI login with Upterm Cloud and show its account, service,
+login label and expiry. If Upterm Cloud cannot confirm it, show the saved
+values.
 
 Part of Upterm Cloud, an optional managed service whose commands are in
 preview and may change.
 
-Exit status: 0 when Cloud confirms the login; 1 when there is no saved login,
-Cloud does not accept or cannot confirm it, the account is suspended, or for a
-usage or configuration error.`,
+Exit status: 0 when Upterm Cloud confirms the login; 1 when there is no CLI
+login, Upterm Cloud does not accept or cannot confirm it, the account is
+suspended, or for a usage or configuration error.`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, args []string) error {
 			origin, api, err := chosenService(cloudURL.Value.String(), c.Flags().Changed(cloudURLFlag))
@@ -36,26 +37,26 @@ usage or configuration error.`,
 			if err != nil {
 				return err
 			}
-			profile, err := credential.New(utils.UptermStateDir()).Load(origin)
+			login, err := credential.New(utils.UptermStateDir()).Load(origin)
 			if errors.Is(err, credential.ErrNotFound) {
 				return cloudMessage("Not logged in. Run " + hint("upterm login", "", origin) + ".")
 			}
 			if err != nil {
 				return err
 			}
-			info, err := api.LoginInfo(c.Context(), profile.Credential)
+			info, err := api.LoginInfo(c.Context(), login.Credential)
 			if err != nil {
 				var apiErr *client.APIError
 				if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized {
-					return cloudMessage("Cloud did not accept the saved login for " + origin + ". Run " + hint("upterm login", "", origin) + " again.")
+					return cloudMessage("Upterm Cloud did not accept the CLI login for " + origin + ". Run " + hint("upterm login", "", origin) + " again.")
 				}
-				if _, writeErr := fmt.Fprintf(c.OutOrStdout(), "%s at %s (expires %s)\n", profile.Username, origin, profile.CredentialExpiresAt.UTC().Format("2006-01-02")); writeErr != nil {
+				if _, writeErr := fmt.Fprintf(c.OutOrStdout(), "%s at %s (expires %s)\n", login.Username, origin, login.CredentialExpiresAt.UTC().Format("2006-01-02")); writeErr != nil {
 					return writeErr
 				}
 				if apiErr != nil && apiErr.StatusCode == http.StatusForbidden && apiErr.Code == protocol.CodeAccountSuspended {
 					return cloudMessage("This account is suspended.")
 				}
-				return cloudMessage("Cloud could not confirm this login just now.")
+				return cloudMessage("Upterm Cloud could not confirm this login just now.")
 			}
 			if _, err := fmt.Fprintf(c.OutOrStdout(), "%s at %s (login %q, expires %s)\n", info.Username, origin, info.Label, info.CredentialExpiresAt.UTC().Format("2006-01-02")); err != nil {
 				return err

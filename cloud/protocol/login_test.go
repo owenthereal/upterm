@@ -20,7 +20,7 @@ const (
 	pollSecret = "utc1_sentinel-poll-secret"
 )
 
-// One origin has one spelling, so it names one saved login.
+// One origin has one spelling, so it names one CLI login.
 func TestCanonicalServiceURL(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://cloud.example":       "https://cloud.example",

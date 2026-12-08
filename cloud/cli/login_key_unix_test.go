@@ -124,9 +124,9 @@ func TestLoginSendsTheKeyAndSaysWhatBecameOfIt(t *testing.T) {
 			require.Empty(t, res.stderr)
 			require.Equal(t, prefix+tc.line+"Plain ssh was not set up: upterm asks before it trusts a relay, and there is no terminal to ask in. Run upterm login in a terminal to set it up.\nHost a session with:  upterm host --as NAME\n", res.stdout)
 			require.Equal(t, key.Marshal(), loginRequestOf(t, a.base).SSHPublicKey)
-			profile, err := credential.New(utils.UptermStateDir()).Load(testCloudURL)
+			login, err := credential.New(utils.UptermStateDir()).Load(testCloudURL)
 			require.NoError(t, err)
-			require.Equal(t, testPollSecret, profile.Credential)
+			require.Equal(t, testPollSecret, login.Credential)
 			require.NotContains(t, res.stdout+res.stderr, testPollSecret)
 		})
 	}
@@ -288,16 +288,16 @@ func TestLoginWithoutAHomeStillWorks(t *testing.T) {
 	}
 }
 
-// savedKeyLoginState checks that a refused key changes no saved login or
+// savedKeyLoginState checks that a refused key changes no CLI login or
 // unrelated file in the isolated home.
 func savedKeyLoginState(t *testing.T) func() {
 	t.Helper()
 	store := credential.New(utils.UptermStateDir())
-	profile := saveTestProfile(t, testCloudURL)
+	login := saveTestLogin(t, testCloudURL)
 	require.NoError(t, store.SetCurrent(testCloudURL))
-	profilePath := profileFile(t, testCloudURL)
+	loginPath := loginFile(t, testCloudURL)
 	currentPath := filepath.Join(utils.UptermStateDir(), "cloud", "current")
-	profileBytes, err := os.ReadFile(profilePath)
+	loginBytes, err := os.ReadFile(loginPath)
 	require.NoError(t, err)
 	currentBytes, err := os.ReadFile(currentPath)
 	require.NoError(t, err)
@@ -308,11 +308,11 @@ func savedKeyLoginState(t *testing.T) func() {
 		t.Helper()
 		got, err := store.Load(testCloudURL)
 		require.NoError(t, err)
-		require.Equal(t, profile, got)
+		require.Equal(t, login, got)
 		current, err := store.Current()
 		require.NoError(t, err)
 		require.Equal(t, testCloudURL, current)
-		for path, want := range map[string][]byte{profilePath: profileBytes, currentPath: currentBytes, sentinelPath: sentinel} {
+		for path, want := range map[string][]byte{loginPath: loginBytes, currentPath: currentBytes, sentinelPath: sentinel} {
 			got, err := os.ReadFile(path)
 			require.NoError(t, err)
 			require.Equal(t, want, got, path)

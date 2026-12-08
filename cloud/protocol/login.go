@@ -18,8 +18,8 @@ import (
 
 var (
 	// ErrInvalidServiceURL never repeats the URL: it can carry credentials.
-	ErrInvalidServiceURL = errors.New("the Cloud service must be an HTTPS origin without credentials, path, query or fragment")
-	ErrInvalidLogin      = errors.New("invalid Cloud login")
+	ErrInvalidServiceURL = errors.New("the Upterm Cloud service must be an HTTPS origin without credentials, path, query or fragment")
+	ErrInvalidLogin      = errors.New("invalid Upterm Cloud login")
 	errInvalidObject     = errors.New("invalid JSON object")
 )
 

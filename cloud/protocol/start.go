@@ -19,7 +19,7 @@ var (
 	// ErrReservationExpired is a start result whose activation deadline had
 	// already passed when it arrived. Nothing may launch under it: the next
 	// attempt is a new invocation with a new operation.
-	ErrReservationExpired = errors.New("the Cloud reservation expired before startup")
+	ErrReservationExpired = errors.New("the Upterm Cloud reservation expired before startup")
 )
 
 // maxRelayHostKeys bounds the relay's host key pins in a start result.
@@ -39,8 +39,8 @@ const (
 	maxGitHubUser    = 39
 )
 
-// StartRequest reserves a Cloud session for one host run under a named
-// destination. RunPublicKey is canonical SSH wire data (base64 in JSON) of the
+// StartRequest reserves a Cloud session for one host run at a session
+// address. RunPublicKey is canonical SSH wire data (base64 in JSON) of the
 // run's own Ed25519 key, not authorized_keys text, a certificate or proof of
 // possession: the host proves the key, and the secret its routing ID derives
 // from, when it registers. Labels are display-only: no argv, environment or
@@ -48,7 +48,7 @@ const (
 // credential, never from this body.
 type StartRequest struct {
 	OperationID       string   `json:"operation_id"`
-	DestinationName   string   `json:"destination_name"`
+	SessionName       string   `json:"destination_name"`
 	RunPublicKey      []byte   `json:"run_public_key"`
 	RoutingID         string   `json:"routing_id"`
 	CommandLabel      string   `json:"command_label"`
@@ -57,20 +57,20 @@ type StartRequest struct {
 	// SupersedeSessionID names the exact predecessor a start replaces, once
 	// the host found no live local owner for it. It is not a name selector.
 	SupersedeSessionID string `json:"supersede_session_id,omitempty"`
-	// DestinationKind says whether DestinationName was chosen by the user or
+	// NameKind says whether SessionName was chosen by the user or
 	// generated for them. Empty means chosen.
-	DestinationKind DestinationKind `json:"destination_kind,omitempty"`
+	NameKind NameKind `json:"destination_kind,omitempty"`
 	// Grants name the other keys allowed to connect to this session, in the
-	// order the user gave them. The owner's own keys need no grant.
+	// order the user gave them. The account's owner keys need no grant.
 	Grants []GrantSource `json:"grants,omitempty"`
 }
 
-// DestinationKind says where a destination name came from.
-type DestinationKind string
+// NameKind says where a session name came from.
+type NameKind string
 
 const (
-	DestinationChosen    DestinationKind = "chosen"
-	DestinationGenerated DestinationKind = "generated"
+	NameChosen    NameKind = "chosen"
+	NameGenerated NameKind = "generated"
 )
 
 // GrantKind says how a grant names its keys.
@@ -81,9 +81,9 @@ const (
 	GrantKeys   GrantKind = "keys"   // exactly the keys given
 )
 
-// GrantSource names keys, besides the owner's, that may connect to one session.
-// The service fixes them when the session starts: a GitHub user's keys changing
-// later does not change the grant.
+// GrantSource names keys, besides the account's owner keys, that may connect
+// to one session. The service fixes them when the session starts: a GitHub
+// user's keys changing later does not change the grant.
 type GrantSource struct {
 	Kind GrantKind `json:"kind"`
 	// GitHubUser is a GitHub login, for GrantGitHub only: 1 to 39 letters,
@@ -107,7 +107,8 @@ type GrantSummary struct {
 	KeyFingerprints []string `json:"key_fingerprints"`
 }
 
-// SessionRef names immutable Cloud identities, never a local LaunchID or route.
+// SessionRef names immutable Upterm Cloud identities, never a local LaunchID
+// or route.
 type SessionRef struct {
 	AccountID string `json:"account_id"`
 	SessionID string `json:"session_id"`
@@ -133,7 +134,7 @@ type RelayDescriptor struct {
 type StartResult struct {
 	OperationID      string     `json:"operation_id"`
 	Session          SessionRef `json:"session"`
-	DestinationID    string     `json:"destination_id"`
+	AddressID        string     `json:"destination_id"`
 	RoutingID        string     `json:"routing_id"`
 	CanonicalAddress string     `json:"canonical_address"`
 	// ActivationDeadline is when an unstarted reservation lapses. It is
@@ -150,14 +151,14 @@ type StartResult struct {
 }
 
 // Validate checks protocol syntax and the selected account ID before any
-// request is sent. The account comes from the authenticated profile, not the
-// request JSON. Ownership, occupancy, idempotency and the binding itself belong
-// to the service.
+// request is sent. The account comes from the authenticated login, not the
+// request JSON. Ownership, occupancy, idempotency and the binding itself
+// belong to the service.
 func (r StartRequest) Validate(accountID string) error {
 	if !ValidUUID(accountID) || !ValidUUID(r.OperationID) || (r.SupersedeSessionID != "" && !ValidUUID(r.SupersedeSessionID)) {
 		return ErrInvalidStart
 	}
-	if _, err := NormalizeDestination(r.DestinationName); err != nil {
+	if _, err := NormalizeSessionName(r.SessionName); err != nil {
 		return ErrInvalidStart
 	}
 	if len(r.RunPublicKey) == 0 || len(r.RunPublicKey) > 4096 {
@@ -178,8 +179,8 @@ func (r StartRequest) Validate(accountID string) error {
 	if !validDisplay(r.CommandLabel, 128, false) || !validDisplay(r.ForceCommandLabel, 128, true) || !validCapabilities(r.Capabilities) {
 		return ErrInvalidStart
 	}
-	switch r.DestinationKind {
-	case "", DestinationChosen, DestinationGenerated:
+	switch r.NameKind {
+	case "", NameChosen, NameGenerated:
 	default:
 		return ErrInvalidStart
 	}
@@ -195,10 +196,10 @@ func (r StartRequest) Validate(accountID string) error {
 // deadline is the service's: it has no ceiling here. The result must also
 // answer every grant the request named, in order, and no other.
 func (r StartResult) Validate(request StartRequest, accountID string, now time.Time) error {
-	if request.Validate(accountID) != nil || now.IsZero() || r.Protocol != ManagedProtocol || r.OperationID != request.OperationID || r.RoutingID != request.RoutingID {
+	if request.Validate(accountID) != nil || now.IsZero() || r.Protocol != CloudProtocol || r.OperationID != request.OperationID || r.RoutingID != request.RoutingID {
 		return ErrInvalidStart
 	}
-	if r.Session.AccountID != accountID || !ValidUUID(r.Session.SessionID) || r.Session.SessionID == request.SupersedeSessionID || !ValidUUID(r.DestinationID) {
+	if r.Session.AccountID != accountID || !ValidUUID(r.Session.SessionID) || r.Session.SessionID == request.SupersedeSessionID || !ValidUUID(r.AddressID) {
 		return ErrInvalidStart
 	}
 	// Supersession is only ever of the predecessor the request named.
@@ -206,10 +207,10 @@ func (r StartResult) Validate(request StartRequest, accountID string, now time.T
 		return ErrInvalidStart
 	}
 	address, err := ParseAddress(r.CanonicalAddress)
-	if err != nil || address.Kind != NamedAddress || r.CanonicalAddress != address.Owner+"+"+address.Destination {
+	if err != nil || address.Kind != SessionAddress || r.CanonicalAddress != address.Username+"+"+address.Name {
 		return ErrInvalidStart
 	}
-	if name, _ := NormalizeDestination(request.DestinationName); name != address.Destination {
+	if name, _ := NormalizeSessionName(request.SessionName); name != address.Name {
 		return ErrInvalidStart
 	}
 	if r.Relay.Validate() != nil || r.ActivationDeadline.IsZero() || !answersGrants(request.Grants, r.Grants) {
@@ -370,7 +371,7 @@ func fingerprintOf(blob []byte) string {
 }
 
 // ValidUUID reports whether s is a nonzero UUID in lowercase canonical form,
-// the one spelling of every Cloud identifier.
+// the one spelling of every Upterm Cloud identifier.
 func ValidUUID(s string) bool {
 	if len(s) != 36 || s == "00000000-0000-0000-0000-000000000000" {
 		return false
@@ -420,7 +421,7 @@ func (r *StartResult) UnmarshalJSON(data []byte) error {
 	var wire struct {
 		OperationID         string          `json:"operation_id"`
 		Session             SessionRef      `json:"session"`
-		DestinationID       string          `json:"destination_id"`
+		AddressID           string          `json:"destination_id"`
 		RoutingID           string          `json:"routing_id"`
 		CanonicalAddress    string          `json:"canonical_address"`
 		ActivationDeadline  string          `json:"activation_deadline"`
@@ -443,7 +444,7 @@ func (r *StartResult) UnmarshalJSON(data []byte) error {
 	*r = StartResult{
 		OperationID:           wire.OperationID,
 		Session:               wire.Session,
-		DestinationID:         wire.DestinationID,
+		AddressID:             wire.AddressID,
 		RoutingID:             wire.RoutingID,
 		CanonicalAddress:      wire.CanonicalAddress,
 		ActivationDeadline:    deadline,

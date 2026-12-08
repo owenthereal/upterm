@@ -53,7 +53,7 @@ func TestCloudSessionIsNamedAfterItsAddress(t *testing.T) {
 				require.Empty(t, stdout)
 				require.Equal(t, "upterm: a running session is already named work; attach with upterm attach work, or pick another --name\n", stderr)
 				starts, _ := f.sent()
-				require.Len(t, starts, 1, "a duplicate name must be refused before a Cloud request")
+				require.Len(t, starts, 1, "a duplicate name must be refused before an Upterm Cloud request")
 			}
 
 			attached := attachNamedCloudSession(t, name)
@@ -109,7 +109,7 @@ func attachNamedCloudSession(t *testing.T, name string) *foreground {
 	return startForeground(t, cmd)
 }
 
-func TestStandaloneSettingsDoNotBlockCloudMode(t *testing.T) {
+func TestAnonymousSessionSettingsDoNotBlockCloudMode(t *testing.T) {
 	keyFile := filepath.Join(t.TempDir(), "authorized_keys")
 	require.NoError(t, os.WriteFile(keyFile, ssh.MarshalAuthorizedKey(newSigner().PublicKey()), 0o600))
 	badKeyFile := filepath.Join(t.TempDir(), "bad_keys")
@@ -131,7 +131,7 @@ func TestStandaloneSettingsDoNotBlockCloudMode(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := startCloudService(t)
 			isolateCloud(t, tc.config)
-			saveTestProfile(t, f.origin)
+			saveTestLogin(t, f.origin)
 			env := append([]string{"UPTERMTEST_CA_FILE=" + f.caFile}, tc.env...)
 			stdout, stderr, code := runBuilt(t, trustingBinary(t), env, "host", "--as", "work", "--cloud-url", f.origin, "--detach", "--accept", "-o", "json", "--", "true")
 			require.Equal(t, 0, code, stderr)
@@ -160,7 +160,7 @@ func TestStandaloneSettingsDoNotBlockCloudMode(t *testing.T) {
 			stdout, stderr, code := f.upterm(t, append(args, "--", "true")...)
 			require.Equal(t, 1, code)
 			require.Empty(t, stdout)
-			require.Equal(t, "upterm: Cloud mode (--as) cannot be combined with "+tc.flag+".\nRun without --as to use that standalone option.\n", stderr)
+			require.Equal(t, "upterm: Hosting on Upterm Cloud (--as) cannot be combined with "+tc.flag+".\nRun without --as to use that option.\n", stderr)
 			starts, _ := f.sent()
 			require.Empty(t, starts)
 		})
@@ -232,7 +232,7 @@ func TestCloudAsNamePreparation(t *testing.T) {
 
 func TestAsRefusesWhatIsNotAName(t *testing.T) {
 	isolateCloud(t, "")
-	const want = `invalid --as: give a name of up to 63 letters, digits, ".", "_" or "-", starting with a letter or digit and not ending in ".", such as --as work. Your account is the owner; leave it out.`
+	const want = `invalid --as: give a name of up to 63 letters, digits, ".", "_" or "-", starting with a letter or digit and not ending in ".", such as --as work. Your username is added for you; leave it out.`
 	for _, name := range []string{"octo+work", "no/such", "a\x1b[31m", "trailing.", "-lead", strings.Repeat("a", 64)} {
 		t.Run(name, func(t *testing.T) {
 			p, err := prepare(context.Background(), command.HostOptions{Extension: map[string]command.FlagValue{
@@ -255,7 +255,7 @@ func TestAsRefusesWhatIsNotAName(t *testing.T) {
 
 func TestCloudBrokerUsesPreparedService(t *testing.T) {
 	isolateCloud(t, "")
-	saveTestProfile(t, testCloudURL)
+	saveTestLogin(t, testCloudURL)
 	a := &startAPI{answers: []startAnswer{{status: http.StatusCreated}}, deadline: time.Now().Add(time.Minute)}
 	useCloudTransport(t, a)
 	b, err := newBroker(context.Background(), command.Handoff{

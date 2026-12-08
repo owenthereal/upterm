@@ -1,18 +1,19 @@
 ## upterm whoami
 
-Show the saved Upterm Cloud login
+Show the Upterm Cloud CLI login
 
 ### Synopsis
 
-Confirm the saved login with Upterm Cloud and show its account, service,
-login label and expiry. If Cloud cannot confirm it, show the saved values.
+Confirm the CLI login with Upterm Cloud and show its account, service,
+login label and expiry. If Upterm Cloud cannot confirm it, show the saved
+values.
 
 Part of Upterm Cloud, an optional managed service whose commands are in
 preview and may change.
 
-Exit status: 0 when Cloud confirms the login; 1 when there is no saved login,
-Cloud does not accept or cannot confirm it, the account is suspended, or for a
-usage or configuration error.
+Exit status: 0 when Upterm Cloud confirms the login; 1 when there is no CLI
+login, Upterm Cloud does not accept or cannot confirm it, the account is
+suspended, or for a usage or configuration error.
 
 ```
 upterm whoami [flags]

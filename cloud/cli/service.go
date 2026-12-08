@@ -61,7 +61,7 @@ func hint(path, rest, origin string) string {
 	return path
 }
 
-// lockCurrentService serializes the CLI's profile and current-service changes.
+// lockCurrentService serializes the CLI login and current-service changes.
 // The store establishes the private directory before creating the lock file.
 func lockCurrentService(ctx context.Context) (func(), error) {
 	return credential.New(utils.UptermStateDir()).LockCurrent(ctx)

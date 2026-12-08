@@ -130,7 +130,7 @@ func TestCurrentServiceRefusesAnInsecureFile(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, "cloud", "current"), []byte(content), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := credential.New(root).Current(); !errors.Is(err, credential.ErrInvalidProfile) {
+			if got, err := credential.New(root).Current(); !errors.Is(err, credential.ErrInvalidLogin) {
 				t.Fatalf("Current = %q, %v", got, err)
 			}
 		})
@@ -185,7 +185,7 @@ func TestRelayTrustRejectsAnotherServicesFile(t *testing.T) {
 	if err := os.WriteFile(relayTrustPath(root, service), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.LoadRelayTrust(service); !errors.Is(err, credential.ErrInvalidProfile) {
+	if got, err := s.LoadRelayTrust(service); !errors.Is(err, credential.ErrInvalidLogin) {
 		t.Fatalf("LoadRelayTrust = %+v, %v", got, err)
 	}
 }
@@ -205,7 +205,7 @@ func TestRelayTrustRejectsInvalidContent(t *testing.T) {
 			s := credential.New(t.TempDir())
 			trust := relayTrust()
 			change(&trust)
-			if err := s.SaveRelayTrust(service, trust); !errors.Is(err, credential.ErrInvalidProfile) {
+			if err := s.SaveRelayTrust(service, trust); !errors.Is(err, credential.ErrInvalidLogin) {
 				t.Fatalf("SaveRelayTrust: %v", err)
 			}
 			if _, err := s.LoadRelayTrust(service); !errors.Is(err, credential.ErrNotFound) {
@@ -236,7 +236,7 @@ func TestRelayTrustRejectsInvalidContent(t *testing.T) {
 			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := credential.New(root).LoadRelayTrust(service); !errors.Is(err, credential.ErrInvalidProfile) {
+			if got, err := credential.New(root).LoadRelayTrust(service); !errors.Is(err, credential.ErrInvalidLogin) {
 				t.Fatalf("LoadRelayTrust = %+v, %v", got, err)
 			}
 		})
@@ -381,7 +381,7 @@ func TestStateRefusesALinkToAFileBesideIt(t *testing.T) {
 func TestDeleteKeepsTheRelayTrust(t *testing.T) {
 	root := t.TempDir()
 	s := credential.New(root)
-	if err := s.Save(service, profile()); err != nil {
+	if err := s.Save(service, login()); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SaveRelayTrust(service, relayTrust()); err != nil {
@@ -394,7 +394,7 @@ func TestDeleteKeepsTheRelayTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := s.Load(service); !errors.Is(err, credential.ErrNotFound) {
-		t.Fatalf("profile remains: %v", err)
+		t.Fatalf("login remains: %v", err)
 	}
 	if got, err := s.LoadRelayTrust(service); err != nil || got != relayTrust() {
 		t.Fatalf("relay trust after delete = %+v, %v", got, err)

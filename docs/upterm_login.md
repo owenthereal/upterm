@@ -16,18 +16,19 @@ for this user, in a file under upterm's state directory that only you can read.
 A new login replaces the one saved for that service.
 
 Upterm Cloud is an optional managed service in preview, and its commands may
-change. Logging in makes this service current for Cloud commands. Hosting and
-joining ordinary sessions need no account.
+change. Logging in makes this service current for Upterm Cloud commands.
+Hosting and joining sessions without Upterm Cloud need no account.
 
 By default, upterm offers the public half of the SSH key that plain ssh would
 offer first without SSH configuration. Use -i to choose a key explicitly. A
-key added to your Cloud account by browser approval stays there after logout.
+key added to your Upterm Cloud account by browser approval stays there after
+logout.
 
-Before adding Cloud's relay keys to known_hosts, upterm asks for permission.
-Plain ssh does not refresh these keys. A computer used only for ssh keeps
-trusting a withdrawn relay key until the next upterm command that uses Cloud
-refreshes it. An SSH configuration that looks elsewhere for host keys
-does not see upterm's entries.
+Before adding Upterm Cloud's relay keys to known_hosts, upterm asks for
+permission. Plain ssh does not refresh these keys. A computer used only for
+ssh keeps trusting a withdrawn relay key until the next upterm command that
+uses Upterm Cloud refreshes it. An SSH configuration that looks elsewhere for
+host keys does not see upterm's entries.
 
 Exit status: 0 once the login is saved; 1 when it is denied, its code expires,
 it can't be saved, or for a usage or configuration error.
@@ -39,7 +40,7 @@ upterm login [flags]
 ### Examples
 
 ```
-  # Log in to the Cloud service at https://cloud.example:
+  # Log in to the Upterm Cloud service at https://cloud.example:
   upterm login --cloud-url https://cloud.example
 ```
 

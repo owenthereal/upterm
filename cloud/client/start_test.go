@@ -24,12 +24,12 @@ import (
 )
 
 const (
-	accountID     = "11111111-1111-4111-8111-111111111111"
-	destinationID = "22222222-2222-4222-8222-222222222222"
-	sessionID     = "33333333-3333-4333-8333-333333333333"
-	otherID       = "44444444-4444-4444-8444-444444444444"
-	operationID   = "55555555-5555-4555-8555-555555555555"
-	credential    = "sentinel-account-secret"
+	accountID   = "11111111-1111-4111-8111-111111111111"
+	addressID   = "22222222-2222-4222-8222-222222222222"
+	sessionID   = "33333333-3333-4333-8333-333333333333"
+	otherID     = "44444444-4444-4444-8444-444444444444"
+	operationID = "55555555-5555-4555-8555-555555555555"
+	credential  = "sentinel-account-secret"
 )
 
 func request(t *testing.T) protocol.StartRequest {
@@ -38,7 +38,7 @@ func request(t *testing.T) protocol.StartRequest {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return protocol.StartRequest{OperationID: operationID, DestinationName: "WoRK", RunPublicKey: key.Marshal(), RoutingID: "0123456789abcdefghij", CommandLabel: "sh", Capabilities: []string{"shell", "exec"}}
+	return protocol.StartRequest{OperationID: operationID, SessionName: "WoRK", RunPublicKey: key.Marshal(), RoutingID: "0123456789abcdefghij", CommandLabel: "sh", Capabilities: []string{"shell", "exec"}}
 }
 
 // relayKey is the relay host key the results pin, base64 as on the wire.
@@ -55,7 +55,7 @@ func relayKey(t *testing.T) string {
 func resultJSONAt(t *testing.T, deadline time.Time) string {
 	t.Helper()
 	return fmt.Sprintf(`{"operation_id":%q,"session":{"account_id":%q,"session_id":%q},"destination_id":%q,"routing_id":"0123456789abcdefghij","canonical_address":"owner+work","activation_deadline":%q,"protocol":"cloud_v1","relay":{"host":"relay.example","port":2222,"host_keys":[%q]}}`,
-		operationID, accountID, sessionID, destinationID, deadline.UTC().Format(time.RFC3339Nano), relayKey(t))
+		operationID, accountID, sessionID, addressID, deadline.UTC().Format(time.RFC3339Nano), relayKey(t))
 }
 
 func resultJSON(t *testing.T) string {
@@ -104,10 +104,10 @@ func TestStartUsesPublicContractOverHTTPS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Session.SessionID != sessionID || got.Session.AccountID != accountID || got.DestinationID != destinationID || got.Relay.Host != "relay.example" || got.Relay.Port != 2222 || len(got.Relay.HostKeys) != 1 || calls.Load() != 1 {
+	if got.Session.SessionID != sessionID || got.Session.AccountID != accountID || got.AddressID != addressID || got.Relay.Host != "relay.example" || got.Relay.Port != 2222 || len(got.Relay.HostKeys) != 1 || calls.Load() != 1 {
 		t.Fatalf("incorrect reservation: %+v", got)
 	}
-	if req.DestinationName != "WoRK" {
+	if req.SessionName != "WoRK" {
 		t.Fatal("mutated caller's request")
 	}
 }
@@ -324,7 +324,7 @@ func TestStartInvalidInputNeverSendsCredentials(t *testing.T) {
 	invalid := request(t)
 	invalid.OperationID = ""
 	unnamed := request(t)
-	unnamed.DestinationName = ""
+	unnamed.SessionName = ""
 	for _, tc := range []struct {
 		account, token string
 		req            protocol.StartRequest
@@ -373,7 +373,7 @@ func TestStartRejectsRedirectAndRedactsFailures(t *testing.T) {
 }
 
 // A failure's code is read only when its status allows it, and a conflict's
-// predecessor and login only from a conflict about a destination.
+// predecessor and login only from a conflict about a session address.
 func TestStartErrorCodes(t *testing.T) {
 	const loginID = "66666666-6666-4666-8666-666666666666"
 	for name, tc := range map[string]struct {
@@ -383,7 +383,7 @@ func TestStartErrorCodes(t *testing.T) {
 		want        client.APIError
 	}{
 		"occupied": {409, "application/json", `{"code":"destination_occupied","current_session_id":"` + otherID + `","current_login_id":"` + loginID + `","extra":{"x":1}}`,
-			client.APIError{StatusCode: 409, Code: protocol.CodeDestinationOccupied, CurrentSessionID: otherID, CurrentLoginID: loginID}},
+			client.APIError{StatusCode: 409, Code: protocol.CodeAddressOccupied, CurrentSessionID: otherID, CurrentLoginID: loginID}},
 		"different login":     {409, "application/json; charset=utf-8", `{"code":"different_login","current_session_id":"` + otherID + `"}`, client.APIError{StatusCode: 409, Code: protocol.CodeDifferentLogin, CurrentSessionID: otherID}},
 		"predecessor changed": {409, "application/json", `{"code":"predecessor_changed"}`, client.APIError{StatusCode: 409, Code: protocol.CodePredecessorChanged}},
 		"operation conflict":  {409, "application/json", `{"code":"operation_conflict","current_session_id":"` + otherID + `"}`, client.APIError{StatusCode: 409, Code: protocol.CodeOperationConflict}},

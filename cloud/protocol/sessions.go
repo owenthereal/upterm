@@ -108,14 +108,14 @@ func (l SessionList) Validate(username string) error {
 	return nil
 }
 
-// validOwnAddress reports whether address is username's own named address:
-// username, "+", and a destination name already in canonical form.
+// validOwnAddress reports whether address is username's own session address:
+// username, "+", and a session name already in canonical form.
 func validOwnAddress(address, username string) bool {
 	name, ok := strings.CutPrefix(address, username+"+")
 	if !ok {
 		return false
 	}
-	canonical, err := NormalizeDestination(name)
+	canonical, err := NormalizeSessionName(name)
 	return err == nil && canonical == name
 }
 

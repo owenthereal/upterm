@@ -69,10 +69,10 @@ With --detach nothing is attached: the session starts in the background, and
 upterm prints how to reach it. It still asks before starting it, on this
 terminal; with no terminal to ask in, --detach needs --accept.
 
-Use --as NAME to host at your account's named address on Upterm Cloud after
+Use --as NAME to host at your account's session address on Upterm Cloud after
 running upterm login. Upterm Cloud is an optional managed service in preview,
-and its flags may change. Cloud hosting cannot be combined with --server,
---known-hosts, --skip-host-key-check, --proxy, --authorized-keys,
+and its flags may change. Hosting on Upterm Cloud cannot be combined with
+--server, --known-hosts, --skip-host-key-check, --proxy, --authorized-keys,
 --authorized-user or a per-service user flag on the command line. Values for
 those settings in the environment or configuration are ignored with a notice
 for that run.
@@ -132,7 +132,7 @@ upterm host [flags] [-- COMMAND [ARGS...]]
   # VS Code (Remote-SSH), which runs its server and forwards to its port:
   upterm host --detach --accept --authorized-user github:alice --allow-exec --allow-forwarding=loopback
 
-  # Host a Cloud session at your account's work address.
+  # Host a Cloud session at the session address USERNAME+work.
   upterm host --as work
 ```
 
@@ -143,7 +143,7 @@ upterm host [flags] [-- COMMAND [ARGS...]]
       --allow-exec                      Let guests run commands (ssh SESSION CMD, VS Code, herdr --remote) without approval. Each runs as you, and its stdin can carry further code.
       --allow-forwarding loopback|any   Let guests forward ports (ssh -L) without approval: loopback, to this machine's literal 127.0.0.0/8 and ::1 addresses; any, to anything this machine can reach.
       --allow-sftp                      Let guests transfer files (scp, sftp) without approval, with your access; downloads only with --read-only.
-      --as string                       Host the session on Upterm Cloud as NAME, at your address OWNER+NAME, where only you can join it.
+      --as string                       Host on Upterm Cloud as NAME, at your session address USERNAME+NAME, where only you can join it.
       --authorized-keys string          An authorized_keys file: only guests with a key it lists, or that --authorized-user names, can join.
       --authorized-user strings         Let a user join with the public keys a code-hosting service lists for them, fetched through --proxy when it is set. Repeatable. Providers: github, gitlab, codeberg, srht (host optional), gitea, forgejo (host required). Examples: github:alice, github:bob@ghe.example.com, gitea:carol@git.example.com, https://git.example.com/dave
       --cloud-url string                Use this HTTPS origin for Upterm Cloud, such as https://cloud.example. Otherwise use the configured or remembered service.

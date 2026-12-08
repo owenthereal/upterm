@@ -9,7 +9,7 @@ import (
 )
 
 // private defers to the directory: mode bits mean nothing on Windows, and the
-// DACL secureDir sets on the profiles' directories, which their files
+// DACL secureDir sets on the logins' directories, which their files
 // inherit, is the boundary.
 func private(fs.FileInfo) bool { return true }
 

@@ -98,9 +98,9 @@ func whoamiServer(t *testing.T, a *whoamiAPI) *httptest.Server {
 	t.Cleanup(srv.Close)
 	return srv
 }
-func whoamiProfile(t *testing.T, origin string) credential.Profile {
+func whoamiLogin(t *testing.T, origin string) credential.Login {
 	t.Helper()
-	p := saveTestProfile(t, origin)
+	p := saveTestLogin(t, origin)
 	p.CredentialExpiresAt = time.Date(2034, 7, 8, 20, 30, 0, 0, time.FixedZone("UTC-7", -7*60*60)).UTC()
 	require.NoError(t, credential.New(utils.UptermStateDir()).Save(origin, p))
 	require.Equal(t, "2034-07-09", p.CredentialExpiresAt.Format("2006-01-02"))
@@ -168,18 +168,18 @@ func whoamiTrust(t *testing.T, origin string, m protocol.RelayKeyManifest) relay
 
 func TestWhoamiOutcomes(t *testing.T) {
 	for _, tc := range []struct {
-		name                                                                            string
-		status                                                                          int
-		code                                                                            string
-		drop, noService, noProfile, emptyEquals, emptyArgument, envService, otherConfig bool
-		wantStatus, requests                                                            int
-		fallback                                                                        bool
-		message                                                                         string
+		name                                                                          string
+		status                                                                        int
+		code                                                                          string
+		drop, noService, noLogin, emptyEquals, emptyArgument, envService, otherConfig bool
+		wantStatus, requests                                                          int
+		fallback                                                                      bool
+		message                                                                       string
 	}{
 		{name: "confirmed", status: 200, wantStatus: 0, requests: 1},
 		{name: "no service", noService: true, wantStatus: 1, message: "no service"},
-		{name: "no saved login", noProfile: true, wantStatus: 1, message: "not logged in"},
-		{name: "no saved login from environment", noProfile: true, envService: true, wantStatus: 1, message: "not logged in bare"},
+		{name: "no CLI login", noLogin: true, wantStatus: 1, message: "not logged in"},
+		{name: "no CLI login from environment", noLogin: true, envService: true, wantStatus: 1, message: "not logged in bare"},
 		{name: "explicitly empty equals", emptyEquals: true, wantStatus: 1, message: "empty"},
 		{name: "explicitly empty argument", emptyArgument: true, wantStatus: 1, message: "empty"},
 		{name: "not accepted", status: 401, otherConfig: true, wantStatus: 1, requests: 1, message: "not accepted"},
@@ -197,12 +197,12 @@ func TestWhoamiOutcomes(t *testing.T) {
 			a := &whoamiAPI{status: tc.status, code: tc.code, drop: tc.drop, info: whoamiInfo()}
 			srv := whoamiServer(t, a)
 			store := credential.New(utils.UptermStateDir())
-			var saved credential.Profile
+			var saved credential.Login
 			var before []byte
-			if !tc.noProfile {
-				saved = whoamiProfile(t, srv.URL)
+			if !tc.noLogin {
+				saved = whoamiLogin(t, srv.URL)
 				var err error
-				before, err = os.ReadFile(profileFile(t, srv.URL))
+				before, err = os.ReadFile(loginFile(t, srv.URL))
 				require.NoError(t, err)
 			}
 			var trust *relayTestHome
@@ -254,15 +254,15 @@ func TestWhoamiOutcomes(t *testing.T) {
 			case "empty":
 				wantErr = "upterm: --cloud-url is empty. Give the service's HTTPS origin, or leave the flag out to use the remembered service.\n"
 			case "not accepted":
-				wantErr = "upterm: Cloud did not accept the saved login for " + srv.URL + ". Run upterm login --cloud-url " + srv.URL + " again.\n"
+				wantErr = "upterm: Upterm Cloud did not accept the CLI login for " + srv.URL + ". Run upterm login --cloud-url " + srv.URL + " again.\n"
 			case "suspended":
 				wantErr = "upterm: This account is suspended.\n"
 			case "unconfirmed":
-				wantErr = "upterm: Cloud could not confirm this login just now.\n"
+				wantErr = "upterm: Upterm Cloud could not confirm this login just now.\n"
 			}
 			require.Equal(t, wantErr, stderr)
-			if !tc.noProfile {
-				after, err := os.ReadFile(profileFile(t, srv.URL))
+			if !tc.noLogin {
+				after, err := os.ReadFile(loginFile(t, srv.URL))
 				require.NoError(t, err)
 				require.Equal(t, before, after)
 				got, err := store.Load(srv.URL)
@@ -287,7 +287,7 @@ func TestWhoamiUsesTheRememberedService(t *testing.T) {
 	isolateCloud(t, "")
 	a := &whoamiAPI{info: whoamiInfo()}
 	srv := whoamiServer(t, a)
-	whoamiProfile(t, srv.URL)
+	whoamiLogin(t, srv.URL)
 	store := credential.New(utils.UptermStateDir())
 	require.NoError(t, store.SetCurrent(srv.URL))
 	stdout, stderr, code := whoamiRun(t, srv, "whoami")
@@ -306,7 +306,7 @@ func TestWhoamiRefreshesAnAuthorizedRelay(t *testing.T) {
 			isolateCloud(t, "")
 			a := &whoamiAPI{info: whoamiInfo()}
 			srv := whoamiServer(t, a)
-			p := whoamiProfile(t, srv.URL)
+			p := whoamiLogin(t, srv.URL)
 			oldKey, key := relayPublic(t), relayPublic(t)
 			old := relayManifest(t, 6, oldKey)
 			e := whoamiTrust(t, srv.URL, old)
@@ -339,7 +339,7 @@ func TestWhoamiReportsTheRelayHolderOnStderr(t *testing.T) {
 	isolateCloud(t, "")
 	a := &whoamiAPI{info: whoamiInfo()}
 	srv := whoamiServer(t, a)
-	whoamiProfile(t, srv.URL)
+	whoamiLogin(t, srv.URL)
 	old := relayManifest(t, 6, relayPublic(t))
 	file, err := hostkeys.UserFile()
 	require.NoError(t, err)
@@ -369,7 +369,7 @@ func TestWhoamiHelpAndArguments(t *testing.T) {
 	require.Nil(t, cmd.Flags().ShorthandLookup("o"))
 	require.Contains(t, cmd.Long, "Upterm Cloud")
 	require.Contains(t, cmd.Long, "preview and may change")
-	require.True(t, strings.HasSuffix(strings.Join(strings.Fields(cmd.Long), " "), "Exit status: 0 when Cloud confirms the login; 1 when there is no saved login, Cloud does not accept or cannot confirm it, the account is suspended, or for a usage or configuration error."))
+	require.True(t, strings.HasSuffix(strings.Join(strings.Fields(cmd.Long), " "), "Exit status: 0 when Upterm Cloud confirms the login; 1 when there is no CLI login, Upterm Cloud does not accept or cannot confirm it, the account is suspended, or for a usage or configuration error."))
 	for _, args := range [][]string{{"whoami", "-o", "json"}, {"whoami", "extra"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			isolateCloud(t, "")
@@ -422,7 +422,7 @@ func TestTwoCommandsRotatingAtOnceKeepTheNewest(t *testing.T) {
 				whoamiManifest(w, r, m)
 			}}
 			srv := whoamiServer(t, a)
-			whoamiProfile(t, srv.URL)
+			whoamiLogin(t, srv.URL)
 			old := relayManifest(t, 5, relayPublic(t))
 			e := whoamiTrust(t, srv.URL, old)
 			bin, ca := trustingBinary(t), writeCA(t, srv)

@@ -175,7 +175,7 @@ func TestLoginDoesNotOpenAnUntrustedVerificationPage(t *testing.T) {
 	root.SetArgs([]string{"login", "--cloud-url", srv.URL})
 	cmd, err := root.ExecuteContextC(context.Background())
 	require.Equal(t, 1, command.Exit(cmd, err, &stderr))
-	require.Equal(t, "upterm: Cloud sent a login response upterm can't use.\n", stderr.String())
+	require.Equal(t, "upterm: Upterm Cloud sent a login response upterm can't use.\n", stderr.String())
 	_, err = os.Stat(capture)
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.Equal(t, 0, api.count(pollPath))

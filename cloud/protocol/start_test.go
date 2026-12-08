@@ -20,11 +20,11 @@ import (
 )
 
 const (
-	accountID     = "11111111-1111-4111-8111-111111111111"
-	destinationID = "22222222-2222-4222-8222-222222222222"
-	sessionID     = "33333333-3333-4333-8333-333333333333"
-	otherID       = "44444444-4444-4444-8444-444444444444"
-	operationID   = "55555555-5555-4555-8555-555555555555"
+	accountID   = "11111111-1111-4111-8111-111111111111"
+	addressID   = "22222222-2222-4222-8222-222222222222"
+	sessionID   = "33333333-3333-4333-8333-333333333333"
+	otherID     = "44444444-4444-4444-8444-444444444444"
+	operationID = "55555555-5555-4555-8555-555555555555"
 )
 
 func newKey(t *testing.T) ssh.PublicKey {
@@ -46,15 +46,15 @@ func startRequest(t *testing.T) protocol.StartRequest {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return protocol.StartRequest{OperationID: operationID, DestinationName: "work", RunPublicKey: key.Marshal(), RoutingID: "0123456789abcdefghij", CommandLabel: "sh", Capabilities: []string{"shell", "sftp"}}
+	return protocol.StartRequest{OperationID: operationID, SessionName: "work", RunPublicKey: key.Marshal(), RoutingID: "0123456789abcdefghij", CommandLabel: "sh", Capabilities: []string{"shell", "sftp"}}
 }
 
 func TestStartRequestRejectsAmbiguousOrUnsafeInput(t *testing.T) {
 	for name, change := range map[string]func(*protocol.StartRequest){
 		"operation":      func(r *protocol.StartRequest) { r.OperationID = "local-launch-id" },
 		"zero operation": func(r *protocol.StartRequest) { r.OperationID = "00000000-0000-0000-0000-000000000000" },
-		"no name":        func(r *protocol.StartRequest) { r.DestinationName = "" },
-		"bad name":       func(r *protocol.StartRequest) { r.DestinationName = "owner+work" },
+		"no name":        func(r *protocol.StartRequest) { r.SessionName = "" },
+		"bad name":       func(r *protocol.StartRequest) { r.SessionName = "owner+work" },
 		"authorized key text": func(r *protocol.StartRequest) {
 			key, _ := ssh.ParsePublicKey(r.RunPublicKey)
 			r.RunPublicKey = ssh.MarshalAuthorizedKey(key)
@@ -83,7 +83,7 @@ func TestStartRequestRejectsAmbiguousOrUnsafeInput(t *testing.T) {
 		})
 	}
 	req := startRequest(t)
-	req.DestinationName, req.SupersedeSessionID, req.ForceCommandLabel = "WoRK", sessionID, "sh -c top"
+	req.SessionName, req.SupersedeSessionID, req.ForceCommandLabel = "WoRK", sessionID, "sh -c top"
 	req.Capabilities = []string{"shell", "exec", "sftp", "direct-tcpip", "forwarded-tcpip", "agent-forwarding"}
 	if err := req.Validate(accountID); err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestStartRequestRejectsAmbiguousOrUnsafeInput(t *testing.T) {
 
 func validResult(t *testing.T, req protocol.StartRequest, now time.Time) protocol.StartResult {
 	t.Helper()
-	return protocol.StartResult{OperationID: operationID, Session: protocol.SessionRef{AccountID: accountID, SessionID: sessionID}, DestinationID: destinationID, RoutingID: req.RoutingID, CanonicalAddress: "owner+work", ActivationDeadline: now.Add(120 * time.Second), Protocol: protocol.ManagedProtocol,
+	return protocol.StartResult{OperationID: operationID, Session: protocol.SessionRef{AccountID: accountID, SessionID: sessionID}, AddressID: addressID, RoutingID: req.RoutingID, CanonicalAddress: "owner+work", ActivationDeadline: now.Add(120 * time.Second), Protocol: protocol.CloudProtocol,
 		Relay: protocol.RelayDescriptor{Host: "relay.example", Port: 22, HostKeys: [][]byte{newKey(t).Marshal()}}}
 }
 
@@ -107,7 +107,7 @@ func TestStartResultBindsRequest(t *testing.T) {
 		"account":            func(r *protocol.StartResult) { r.Session.AccountID = otherID },
 		"operation":          func(r *protocol.StartResult) { r.OperationID = otherID },
 		"missing session":    func(r *protocol.StartResult) { r.Session.SessionID = "" },
-		"destination":        func(r *protocol.StartResult) { r.DestinationID = "work" },
+		"address ID":         func(r *protocol.StartResult) { r.AddressID = "work" },
 		"route":              func(r *protocol.StartResult) { r.RoutingID = "9876543210abcdefghij" },
 		"protocol":           func(r *protocol.StartResult) { r.Protocol = "" },
 		"picker":             func(r *protocol.StartResult) { r.CanonicalAddress = "owner+" },
@@ -149,7 +149,7 @@ func TestStartResultBindsRequest(t *testing.T) {
 	}
 	for name, change := range map[string]func(*protocol.StartResult){
 		"not superseded":  func(r *protocol.StartResult) { r.SupersededSessionID = "" },
-		"another":         func(r *protocol.StartResult) { r.SupersededSessionID = destinationID },
+		"another":         func(r *protocol.StartResult) { r.SupersededSessionID = addressID },
 		"the predecessor": func(r *protocol.StartResult) { r.Session.SessionID = otherID },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -334,7 +334,7 @@ func TestStartWireIsASuperset(t *testing.T) {
 	legacyBody := golden(t, "start_request_legacy")
 	legacy := decodeStartRequest(t, legacyBody)
 	require.NoError(t, legacy.Validate(accountID))
-	require.Empty(t, legacy.DestinationKind)
+	require.Empty(t, legacy.NameKind)
 	require.Empty(t, legacy.Grants)
 	again, err := json.Marshal(legacy)
 	require.NoError(t, err)
@@ -343,16 +343,16 @@ func TestStartWireIsASuperset(t *testing.T) {
 	require.NoError(t, legacyResult.Validate(legacy, accountID, goldenNow))
 	require.Empty(t, legacyResult.Grants)
 	require.Zero(t, legacyResult.RelayManifestSequence)
-	for _, kind := range []protocol.DestinationKind{"", protocol.DestinationChosen} {
+	for _, kind := range []protocol.NameKind{"", protocol.NameChosen} {
 		chosen := legacy
-		chosen.DestinationKind = kind
+		chosen.NameKind = kind
 		require.NoError(t, chosen.Validate(accountID), kind)
 	}
 
 	reqBody := golden(t, "start_request_grants_generated")
 	req := decodeStartRequest(t, reqBody)
 	require.NoError(t, req.Validate(accountID))
-	require.Equal(t, protocol.DestinationGenerated, req.DestinationKind)
+	require.Equal(t, protocol.NameGenerated, req.NameKind)
 	require.Len(t, req.Grants, 2)
 	require.Equal(t, protocol.GrantGitHub, req.Grants[0].Kind)
 	require.Equal(t, "octocat", req.Grants[0].GitHubUser)
@@ -377,8 +377,8 @@ func TestStartWireIsASuperset(t *testing.T) {
 		"duplicate_github_user_case": func(r *protocol.StartRequest) {
 			r.Grants = append(r.Grants, protocol.GrantSource{Kind: protocol.GrantGitHub, GitHubUser: "OctoCat"})
 		},
-		"unknown_destination_kind":   func(r *protocol.StartRequest) { r.DestinationKind = "random" },
-		"cased_destination_kind":     func(r *protocol.StartRequest) { r.DestinationKind = "Generated" },
+		"unknown_destination_kind":   func(r *protocol.StartRequest) { r.NameKind = "random" },
+		"cased_destination_kind":     func(r *protocol.StartRequest) { r.NameKind = "Generated" },
 		"1001_keys":                  func(r *protocol.StartRequest) { r.Grants[1] = keysGrant(distinctKeys(t, 1001)...) },
 		"no_keys":                    func(r *protocol.StartRequest) { r.Grants[1] = keysGrant() },
 		"duplicate_key":              func(r *protocol.StartRequest) { r.Grants[1].Keys = append(r.Grants[1].Keys, r.Grants[1].Keys[0]) },
@@ -435,8 +435,8 @@ func TestStartWireIsASuperset(t *testing.T) {
 		"numeric_user":     func(r *protocol.StartRequest) { r.Grants[0].GitHubUser = "0" },
 		"inner_hyphen":     func(r *protocol.StartRequest) { r.Grants[0].GitHubUser = "Octo-Cat-9" },
 		"no_grants":        func(r *protocol.StartRequest) { r.Grants = nil },
-		"chosen":           func(r *protocol.StartRequest) { r.DestinationKind = protocol.DestinationChosen },
-		"unspecified_kind": func(r *protocol.StartRequest) { r.DestinationKind = "" },
+		"chosen":           func(r *protocol.StartRequest) { r.NameKind = protocol.NameChosen },
+		"unspecified_kind": func(r *protocol.StartRequest) { r.NameKind = "" },
 		"mixed_key_types":  func(r *protocol.StartRequest) { r.Grants[1] = keysGrant(newKey(t).Marshal(), ecdsaKey(t)) },
 	} {
 		t.Run("request/accepts/"+name, func(t *testing.T) {
@@ -561,7 +561,7 @@ func TestNewErrorCodesHaveOneStatus(t *testing.T) {
 	// The codes that existed before keep their statuses.
 	for code, status := range map[string]int{
 		protocol.CodeInvalidRequest: 400, protocol.CodeInvalidCredential: 401, protocol.CodeForbidden: 403,
-		protocol.CodeDestinationOccupied: 409, protocol.CodeDifferentLogin: 409, protocol.CodePredecessorChanged: 409, protocol.CodeOperationConflict: 409,
+		protocol.CodeAddressOccupied: 409, protocol.CodeDifferentLogin: 409, protocol.CodePredecessorChanged: 409, protocol.CodeOperationConflict: 409,
 		protocol.CodeExpired: 410, protocol.CodeRateLimited: 429, protocol.CodeUnavailable: 503,
 	} {
 		for _, s := range []int{400, 401, 403, 409, 410, 429, 503} {
@@ -575,7 +575,7 @@ func TestNewErrorCodesHaveOneStatus(t *testing.T) {
 func TestGoldenErrorBodies(t *testing.T) {
 	for name, want := range map[string]string{
 		"error_limit_exceeded":               protocol.CodeLimitExceeded,
-		"error_destination_taken":            protocol.CodeDestinationTaken,
+		"error_destination_taken":            protocol.CodeAddressTaken,
 		"error_account_suspended_start":      protocol.CodeAccountSuspended,
 		"error_account_suspended_login_poll": protocol.CodeAccountSuspended,
 		"error_grant_user_not_found":         protocol.CodeGrantUserNotFound,

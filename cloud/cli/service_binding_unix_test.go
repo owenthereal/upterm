@@ -58,7 +58,7 @@ func bindingProtected(t *testing.T, origins []string) func() {
 	require.NoError(t, os.WriteFile(known, []byte("# isolated fixture trust\n"), 0o600))
 	paths := []string{known, utils.UptermConfigFilePath(), filepath.Join(utils.UptermStateDir(), "cloud", "current")}
 	for _, origin := range origins {
-		paths = append(paths, profileFile(t, origin))
+		paths = append(paths, loginFile(t, origin))
 	}
 	type savedFile struct {
 		data   []byte
@@ -120,9 +120,9 @@ func TestCloudServiceBindingAtTheCommandLine(t *testing.T) {
 				}
 				isolateCloud(t, config)
 				t.Setenv("USERPROFILE", os.Getenv("HOME"))
-				profiles := make([]credential.Profile, len(origins))
+				logins := make([]credential.Login, len(origins))
 				for i, origin := range origins {
-					profiles[i] = saveTestProfile(t, origin)
+					logins[i] = saveTestLogin(t, origin)
 				}
 				require.NoError(t, credential.New(utils.UptermStateDir()).SetCurrent(origins[2]))
 				check := bindingProtected(t, origins)
@@ -170,18 +170,18 @@ func TestCloudServiceBindingAtTheCommandLine(t *testing.T) {
 				assert.Equal(t, wantCalls, counts)
 				assert.NotContains(t, stderr, errEmptyService.Error())
 				wantOut := ""
-				wantErr := "upterm: Cloud is temporarily unavailable. Try again later.\n"
+				wantErr := "upterm: Upterm Cloud is temporarily unavailable. Try again later.\n"
 				switch command.name {
 				case "logout":
-					wantErr = "upterm: Cloud logout is unconfirmed. Your local credential was kept so you can retry.\n"
+					wantErr = "upterm: Upterm Cloud logout is unconfirmed. Your local credential was kept so you can retry.\n"
 				case "whoami":
-					wantOut = "owner at " + origins[selected] + " (expires " + profiles[selected].CredentialExpiresAt.UTC().Format("2006-01-02") + ")\n"
-					wantErr = "upterm: Cloud could not confirm this login just now.\n"
+					wantOut = "owner at " + origins[selected] + " (expires " + logins[selected].CredentialExpiresAt.UTC().Format("2006-01-02") + ")\n"
+					wantErr = "upterm: Upterm Cloud could not confirm this login just now.\n"
 				case "host":
-					wantErr = "upterm: Cloud start outcome is unknown. No command was launched. Run the host command again; Cloud will check the address before starting.\n"
+					wantErr = "upterm: Upterm Cloud start outcome is unknown. No command was launched. Run the host command again; Upterm Cloud will check the address before starting.\n"
 					wantErr += "(see " + utils.UptermLogFilePath() + ")\n"
 				case "list all":
-					wantErr = "upterm: The sessions on your other computers could not be listed: Cloud is unavailable or refused.\n"
+					wantErr = "upterm: The sessions on your other computers could not be listed: Upterm Cloud is unavailable or refused.\n"
 				}
 				assert.Equal(t, wantOut, stdout)
 				assert.Equal(t, wantErr, stderr)
@@ -195,7 +195,7 @@ func TestOrdinaryListIgnoresAnEmptyCloudEnvironment(t *testing.T) {
 	s := newBindingServiceSpy(t)
 	isolateCloud(t, serviceConfig(s.server.URL))
 	t.Setenv("USERPROFILE", os.Getenv("HOME"))
-	saveTestProfile(t, s.server.URL)
+	saveTestLogin(t, s.server.URL)
 	sessionsLocal(t)
 	out, stderr, code := runBuilt(t, trustingBinary(t), []string{"UPTERM_CLOUD_URL=", "UPTERMTEST_CA_FILE=" + bindingCA(t, []*bindingServiceSpy{s})}, "session", "list", "-o", "json")
 	require.Equal(t, 0, code, stderr)

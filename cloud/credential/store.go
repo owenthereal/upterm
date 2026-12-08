@@ -1,7 +1,7 @@
-// Package credential keeps the saved Cloud login: one file per service, under
-// upterm's state directory, that only this user can reach. It holds the login's
-// bearer credential, so it is never read or written through a symlink, nor
-// kept where anyone else could read or replace it.
+// Package credential keeps the Upterm Cloud CLI login: one file per service,
+// under upterm's state directory, that only this user can reach. It holds the
+// login's bearer credential, so it is never read or written through a symlink,
+// nor kept where anyone else could read or replace it.
 package credential
 
 import (
@@ -25,21 +25,21 @@ import (
 	"github.com/owenthereal/upterm/host/sessiondir"
 )
 
-// ProfileVersion is the format of the profile this package writes and reads.
-const ProfileVersion = 1
+// LoginVersion is the format of the login this package writes and reads.
+const LoginVersion = 1
 
-// maxProfile bounds a profile file, which is far smaller.
-const maxProfile = 64 * 1024
+// maxLogin bounds a login file, which is far smaller.
+const maxLogin = 64 * 1024
 
 var (
-	ErrNotFound       = errors.New("no saved Cloud login")
-	ErrInsecure       = errors.New("the Cloud credential path is a symlink, or other users can reach it")
-	ErrInvalidProfile = errors.New("invalid saved Cloud login")
+	ErrNotFound     = errors.New("no Upterm Cloud CLI login")
+	ErrInsecure     = errors.New("the Upterm Cloud credential path is a symlink, or other users can reach it")
+	ErrInvalidLogin = errors.New("invalid Upterm Cloud CLI login")
 )
 
-// Profile is one saved login. Credential is its bearer; copying the file
+// Login is one CLI login. Credential is its bearer; copying the file
 // copies the login's authority.
-type Profile struct {
+type Login struct {
 	Version             uint32    `json:"version"`
 	ServiceURL          string    `json:"service_url"`
 	AccountID           string    `json:"account_id"`
@@ -60,18 +60,18 @@ type RelayTrust struct {
 }
 
 // valid is the approved identity's own rule, for exactly this service.
-func (p Profile) valid(origin string) bool {
+func (p Login) valid(origin string) bool {
 	identity := protocol.LoginStatus{Status: protocol.LoginApproved, AccountID: p.AccountID, Username: p.Username, LoginID: p.LoginID, CredentialExpiresAt: p.CredentialExpiresAt}
-	return p.Version == ProfileVersion && p.ServiceURL == origin && identity.Validate() == nil && protocol.ValidPollSecret(p.Credential) && p.CredentialExpiresAt.Location() == time.UTC
+	return p.Version == LoginVersion && p.ServiceURL == origin && identity.Validate() == nil && protocol.ValidPollSecret(p.Credential) && p.CredentialExpiresAt.Location() == time.UTC
 }
 
-// Store keeps profiles, the current service and relay trust under a state root.
+// Store keeps logins, the current service and relay trust under a state root.
 type Store struct{ root string }
 
 // New is the store under stateRoot, upterm's state directory.
 func New(stateRoot string) *Store { return &Store{root: stateRoot} }
 
-// LockCurrent serializes profile and current-service mutations by the CLI.
+// LockCurrent serializes login and current-service mutations by the CLI.
 // It establishes the private cloud directory before creating the empty lock
 // file, which stays in place so waiting callers always lock the same inode.
 func (s *Store) LockCurrent(ctx context.Context) (func(), error) {
@@ -82,7 +82,7 @@ func (s *Store) LockCurrent(ctx context.Context) (func(), error) {
 	if err := s.prepareDirs(s.dirs("")); err != nil {
 		return nil, err
 	}
-	if _, err := s.Current(); err != nil && !errors.Is(err, ErrInvalidProfile) {
+	if _, err := s.Current(); err != nil && !errors.Is(err, ErrInvalidLogin) {
 		return nil, err
 	}
 	if info, err := os.Lstat(path); err == nil {
@@ -112,7 +112,7 @@ func (s *Store) Current() (string, error) {
 	line := strings.TrimSuffix(string(data), "\n")
 	origin, err := protocol.CanonicalServiceURL(line)
 	if err != nil || origin != line {
-		return "", fmt.Errorf("%w: %s", ErrInvalidProfile, path)
+		return "", fmt.Errorf("%w: %s", ErrInvalidLogin, path)
 	}
 	return origin, nil
 }
@@ -167,7 +167,7 @@ func (s *Store) LoadRelayTrust(service string) (RelayTrust, error) {
 	fields := []string{"version", "service_url", "host", "port", "sequence"}
 	present, err := protocol.DecodeFields(data, &trust, fields, false)
 	if err != nil || len(present) != len(fields) || !trust.valid(origin) {
-		return RelayTrust{}, fmt.Errorf("%w: %s", ErrInvalidProfile, path)
+		return RelayTrust{}, fmt.Errorf("%w: %s", ErrInvalidLogin, path)
 	}
 	return trust, nil
 }
@@ -179,24 +179,24 @@ func (s *Store) SaveRelayTrust(service string, t RelayTrust) error {
 		return err
 	}
 	if !t.valid(origin) {
-		return ErrInvalidProfile
+		return ErrInvalidLogin
 	}
 	data, err := json.Marshal(t)
 	if err != nil {
-		return ErrInvalidProfile
+		return ErrInvalidLogin
 	}
 	return s.writeFile(path, append(data, '\n'), s.dirs("relays"))
 }
 
 func (t RelayTrust) valid(origin string) bool {
 	address := protocol.RelayAddress{Host: t.Host, Port: t.Port}
-	return t.Version == ProfileVersion && t.ServiceURL == origin && t.Sequence > 0 && address.Validate() == nil
+	return t.Version == LoginVersion && t.ServiceURL == origin && t.Sequence > 0 && address.Validate() == nil
 }
 
 // Path is the file for service: named by the SHA-256 of its canonical
 // origin, so every spelling of one origin names the same file.
 func (s *Store) Path(service string) (string, error) {
-	_, path, err := s.locate(service, "profiles")
+	_, path, err := s.locate(service, "logins")
 	return path, err
 }
 
@@ -215,7 +215,7 @@ func (s *Store) locate(service, directory string) (origin, path string, err erro
 
 func (s *Store) cloudPath(name string) (string, error) {
 	if s == nil || s.root == "" {
-		return "", errors.New("no state directory for the Cloud credential")
+		return "", errors.New("no state directory for the Upterm Cloud credential")
 	}
 	return filepath.Join(s.root, "cloud", name), nil
 }
@@ -230,24 +230,24 @@ func (s *Store) dirs(directory string) []string {
 	return []string{cloud, filepath.Join(cloud, directory)}
 }
 
-// Load reads the profile saved for service: ErrNotFound when there is none.
-func (s *Store) Load(service string) (Profile, error) {
-	origin, path, err := s.locate(service, "profiles")
+// Load reads the login saved for service: ErrNotFound when there is none.
+func (s *Store) Load(service string) (Login, error) {
+	origin, path, err := s.locate(service, "logins")
 	if err != nil {
-		return Profile{}, err
+		return Login{}, err
 	}
-	data, err := readFile(path, s.dirs("profiles"))
+	data, err := readFile(path, s.dirs("logins"))
 	if err != nil {
-		return Profile{}, err
+		return Login{}, err
 	}
-	p, err := decodeProfile(data)
+	p, err := decodeLogin(data)
 	if err != nil || !p.valid(origin) {
-		return Profile{}, fmt.Errorf("%w: %s", ErrInvalidProfile, path)
+		return Login{}, fmt.Errorf("%w: %s", ErrInvalidLogin, path)
 	}
 	return p, nil
 }
 
-// readFile applies the profile's privacy and size rules to each state file.
+// readFile applies the login's privacy and size rules to each state file.
 // It reads through a root on the file's directory, which on Windows opens the
 // file so that a save can still replace it meanwhile.
 func readFile(path string, dirs []string) ([]byte, error) {
@@ -275,12 +275,12 @@ func readFile(path string, dirs []string) ([]byte, error) {
 	if !info.Mode().IsRegular() || !private(info) {
 		return nil, fmt.Errorf("%w: %s", ErrInsecure, path)
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxProfile+1))
+	data, err := io.ReadAll(io.LimitReader(f, maxLogin+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxProfile {
-		return nil, fmt.Errorf("%w: %s", ErrInvalidProfile, path)
+	if len(data) > maxLogin {
+		return nil, fmt.Errorf("%w: %s", ErrInvalidLogin, path)
 	}
 	return data, nil
 }
@@ -324,9 +324,9 @@ func openFile(root *os.Root, path string) (*os.File, fs.FileInfo, error) {
 	}
 }
 
-// decodeProfile reads exactly the profile's fields, each once, under its
+// decodeLogin reads exactly the login's fields, each once, under its
 // exact name. The file is this package's own, so anything else is damage.
-func decodeProfile(data []byte) (Profile, error) {
+func decodeLogin(data []byte) (Login, error) {
 	var wire struct {
 		Version             uint32 `json:"version"`
 		ServiceURL          string `json:"service_url"`
@@ -339,34 +339,34 @@ func decodeProfile(data []byte) (Profile, error) {
 	fields := []string{"version", "service_url", "account_id", "username", "login_id", "credential", "credential_expires_at"}
 	present, err := protocol.DecodeFields(data, &wire, fields, false)
 	if err != nil || len(present) != len(fields) {
-		return Profile{}, ErrInvalidProfile
+		return Login{}, ErrInvalidLogin
 	}
 	expires, err := protocol.ParseTimestamp(wire.CredentialExpiresAt)
 	if err != nil {
-		return Profile{}, ErrInvalidProfile
+		return Login{}, ErrInvalidLogin
 	}
-	return Profile{Version: wire.Version, ServiceURL: wire.ServiceURL, AccountID: wire.AccountID, Username: wire.Username, LoginID: wire.LoginID, Credential: wire.Credential, CredentialExpiresAt: expires}, nil
+	return Login{Version: wire.Version, ServiceURL: wire.ServiceURL, AccountID: wire.AccountID, Username: wire.Username, LoginID: wire.LoginID, Credential: wire.Credential, CredentialExpiresAt: expires}, nil
 }
 
-// Save replaces the profile for service with p, atomically: a reader finds
-// the old profile or the new one, whole. The directories are created 0700
+// Save replaces the login for service with p, atomically: a reader finds
+// the old login or the new one, whole. The directories are created 0700
 // and the file 0600, private to this user; an existing one that isn't, or
 // is a symlink, is refused rather than written through.
-func (s *Store) Save(service string, p Profile) error {
-	origin, path, err := s.locate(service, "profiles")
+func (s *Store) Save(service string, p Login) error {
+	origin, path, err := s.locate(service, "logins")
 	if err != nil {
 		return err
 	}
 	p.CredentialExpiresAt = p.CredentialExpiresAt.UTC()
 	if !p.valid(origin) {
-		return ErrInvalidProfile
+		return ErrInvalidLogin
 	}
 	data, err := json.Marshal(p)
 	if err != nil {
-		return ErrInvalidProfile
+		return ErrInvalidLogin
 	}
 	data = append(data, '\n')
-	return s.writeFile(path, data, s.dirs("profiles"))
+	return s.writeFile(path, data, s.dirs("logins"))
 }
 
 // writeFile uses the same private directories and atomic replacement for all
@@ -425,13 +425,13 @@ func (s *Store) prepareDirs(dirs []string) error {
 	return nil
 }
 
-// Delete removes the profile for service. There being none is not an error.
+// Delete removes the login for service. There being none is not an error.
 func (s *Store) Delete(service string) error {
-	_, path, err := s.locate(service, "profiles")
+	_, path, err := s.locate(service, "logins")
 	if err != nil {
 		return err
 	}
-	for _, dir := range s.dirs("profiles") {
+	for _, dir := range s.dirs("logins") {
 		if exists, err := checkDir(dir); err != nil || !exists {
 			return err
 		}
@@ -475,7 +475,7 @@ func checkDir(dir string) (bool, error) {
 	return true, nil
 }
 
-// checkFile is checkDir for the profile itself: ErrNotFound when it is
+// checkFile is checkDir for the login itself: ErrNotFound when it is
 // absent, ErrInsecure when it is anything but a private regular file.
 func checkFile(path string) (fs.FileInfo, error) {
 	info, err := os.Lstat(path)

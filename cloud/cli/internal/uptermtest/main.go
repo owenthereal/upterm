@@ -1,8 +1,8 @@
 // Command uptermtest is the upterm command line for cloud/cli's tests:
-// cmd/upterm's main, upterm composed with the Cloud command line, trusting
-// the test's certificate authority too, so that it reaches a Cloud API
-// served on loopback. upterm host re-runs this same binary as its session
-// daemon, which trusts the same authority.
+// cmd/upterm's main, upterm composed with the Upterm Cloud command line,
+// trusting the test's certificate authority too, so that it reaches an
+// Upterm Cloud control plane served on loopback. upterm host re-runs this
+// same binary as its session daemon, which trusts the same authority.
 package main
 
 import (

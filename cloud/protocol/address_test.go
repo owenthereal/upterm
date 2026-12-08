@@ -10,19 +10,20 @@ import (
 )
 
 // These cases catch accidental case-sensitive ownership, an ambiguous plus
-// split, and sending a managed address through a legacy node decoder.
+// split, and sending a session address through an anonymous session's node
+// decoder.
 func TestCloudAddressNormalization(t *testing.T) {
 	for _, tc := range []struct {
 		in   string
 		want protocol.Address
 	}{
-		{"Owen+Work", protocol.Address{Kind: protocol.NamedAddress, Owner: "owen", Destination: "work"}},
-		{"Owen+", protocol.Address{Kind: protocol.PickerAddress, Owner: "owen"}},
-		{"a.b_c-d+1.work_test-x", protocol.Address{Kind: protocol.NamedAddress, Owner: "a.b_c-d", Destination: "1.work_test-x"}},
-		{strings.Repeat("a", 39) + "+" + strings.Repeat("b", 63), protocol.Address{Kind: protocol.NamedAddress, Owner: strings.Repeat("a", 39), Destination: strings.Repeat("b", 63)}},
-		{"Sid:MTI3LjAuMC4xOjIyMjI=", protocol.Address{Kind: protocol.LegacyAddress, Legacy: "Sid:MTI3LjAuMC4xOjIyMjI="}},
-		{"OpaqueID", protocol.Address{Kind: protocol.LegacyAddress, Legacy: "OpaqueID"}},
-		{"owner%2Bwork", protocol.Address{Kind: protocol.LegacyAddress, Legacy: "owner%2Bwork"}},
+		{"Owen+Work", protocol.Address{Kind: protocol.SessionAddress, Username: "owen", Name: "work"}},
+		{"Owen+", protocol.Address{Kind: protocol.PickerAddress, Username: "owen"}},
+		{"a.b_c-d+1.work_test-x", protocol.Address{Kind: protocol.SessionAddress, Username: "a.b_c-d", Name: "1.work_test-x"}},
+		{strings.Repeat("a", 39) + "+" + strings.Repeat("b", 63), protocol.Address{Kind: protocol.SessionAddress, Username: strings.Repeat("a", 39), Name: strings.Repeat("b", 63)}},
+		{"Sid:MTI3LjAuMC4xOjIyMjI=", protocol.Address{Kind: protocol.AnonymousAddress, Anonymous: "Sid:MTI3LjAuMC4xOjIyMjI="}},
+		{"OpaqueID", protocol.Address{Kind: protocol.AnonymousAddress, Anonymous: "OpaqueID"}},
+		{"owner%2Bwork", protocol.Address{Kind: protocol.AnonymousAddress, Anonymous: "owner%2Bwork"}},
 	} {
 		t.Run(tc.in, func(t *testing.T) {
 			got, err := protocol.ParseAddress(tc.in)
@@ -53,7 +54,7 @@ func TestCloudNamesRejectEscapesWithoutReservingPolicyNames(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"", "x%41", "x+y", "x:y", " x", "x ", "x.", "é"} {
-		if _, err := protocol.NormalizeDestination(name); !errors.Is(err, protocol.ErrInvalidAddress) {
+		if _, err := protocol.NormalizeSessionName(name); !errors.Is(err, protocol.ErrInvalidAddress) {
 			t.Fatalf("accepted name %q", name)
 		}
 	}
@@ -66,9 +67,9 @@ func TestCloudURIPlusEncoding(t *testing.T) {
 		port       uint16
 		want, user string
 	}{
-		{protocol.Address{Kind: protocol.NamedAddress, Owner: "owen", Destination: "work"}, "relay.example", 22, "ssh://owen%2Bwork@relay.example:22", "owen+work"},
-		{protocol.Address{Kind: protocol.PickerAddress, Owner: "owen"}, "::1", 2222, "ssh://owen%2B@[::1]:2222", "owen+"},
-		{protocol.Address{Kind: protocol.LegacyAddress, Legacy: "sid:node="}, "relay.example", 22, "ssh://sid%3Anode=@relay.example:22", "sid:node="},
+		{protocol.Address{Kind: protocol.SessionAddress, Username: "owen", Name: "work"}, "relay.example", 22, "ssh://owen%2Bwork@relay.example:22", "owen+work"},
+		{protocol.Address{Kind: protocol.PickerAddress, Username: "owen"}, "::1", 2222, "ssh://owen%2B@[::1]:2222", "owen+"},
+		{protocol.Address{Kind: protocol.AnonymousAddress, Anonymous: "sid:node="}, "relay.example", 22, "ssh://sid%3Anode=@relay.example:22", "sid:node="},
 	} {
 		got, err := protocol.FormatSSHURI(tc.address, tc.host, tc.port)
 		if err != nil || got != tc.want {
@@ -82,13 +83,13 @@ func TestCloudURIPlusEncoding(t *testing.T) {
 }
 
 func TestCloudURIRejectsInvalidComponents(t *testing.T) {
-	valid := protocol.Address{Kind: protocol.PickerAddress, Owner: "owen"}
+	valid := protocol.Address{Kind: protocol.PickerAddress, Username: "owen"}
 	for _, host := range []string{"", "relay/else", "user@relay", "relay:22", "relay\n", "relay?x", "[::1]", "relay|example", "relay^example", "relay`example"} {
 		if _, err := protocol.FormatSSHURI(valid, host, 22); err == nil {
 			t.Fatalf("accepted host %q", host)
 		}
 	}
-	for _, a := range []protocol.Address{{}, {Kind: protocol.NamedAddress, Owner: "owen"}, {Kind: protocol.PickerAddress, Owner: "owen", Destination: "work"}, {Kind: protocol.NamedAddress, Owner: "owen", Destination: "work", Legacy: "sid"}} {
+	for _, a := range []protocol.Address{{}, {Kind: protocol.SessionAddress, Username: "owen"}, {Kind: protocol.PickerAddress, Username: "owen", Name: "work"}, {Kind: protocol.SessionAddress, Username: "owen", Name: "work", Anonymous: "sid"}} {
 		if _, err := protocol.FormatSSHURI(a, "relay.example", 22); err == nil {
 			t.Fatalf("accepted address %+v", a)
 		}
@@ -102,7 +103,7 @@ func TestEnrollmentAddress(t *testing.T) {
 	for _, token := range []string{"ABC234", "ZZZZZZ", "222777"} {
 		input := "Octo+_add-" + token
 		a, err := protocol.ParseAddress(input)
-		if err != nil || a.Kind != protocol.AddressKind("enrollment") || a.Owner != "octo" || a.Destination != "" {
+		if err != nil || a.Kind != protocol.AddressKind("enrollment") || a.Username != "octo" || a.Name != "" {
 			t.Fatalf("enrollment address %q: %+v %v", input, a, err)
 		}
 		uri, err := protocol.FormatSSHURI(a, "relay.example", 22)

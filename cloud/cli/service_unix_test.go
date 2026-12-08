@@ -78,7 +78,7 @@ func TestTheEnvironmentAndConfigOverrideTheRememberedService(t *testing.T) {
 			}
 			isolateCloud(t, config)
 			for _, f := range []*cloudFixture{a, b, c} {
-				saveTestProfile(t, f.origin)
+				saveTestLogin(t, f.origin)
 			}
 			require.NoError(t, credential.New(utils.UptermStateDir()).SetCurrent(b.origin))
 			chosen := a
@@ -113,8 +113,8 @@ func TestLogoutForgetsTheCurrentService(t *testing.T) {
 			a, apiA := rememberingService(t)
 			b, apiB := rememberingService(t)
 			isolateCloud(t, "")
-			saveTestProfile(t, a.origin)
-			saveTestProfile(t, b.origin)
+			saveTestLogin(t, a.origin)
+			saveTestLogin(t, b.origin)
 			store := credential.New(utils.UptermStateDir())
 			require.NoError(t, store.SetCurrent(b.origin))
 			target, api := b, apiB
@@ -150,7 +150,7 @@ func TestLogoutForgetsTheCurrentService(t *testing.T) {
 func TestARememberedServiceWithNoLoginSaysSo(t *testing.T) {
 	f := startCloudService(t)
 	isolateCloud(t, "")
-	saveTestProfile(t, f.origin)
+	saveTestLogin(t, f.origin)
 	store := credential.New(utils.UptermStateDir())
 	require.NoError(t, store.SetCurrent(f.origin))
 	require.NoError(t, store.Delete(f.origin))
@@ -168,10 +168,10 @@ func TestAnExplicitlyEmptyCloudURLChangesNothing(t *testing.T) {
 			t.Run(cmd+fmt.Sprint(flag), func(t *testing.T) {
 				f, api := rememberingService(t)
 				isolateCloud(t, "")
-				profile := saveTestProfile(t, f.origin)
+				login := saveTestLogin(t, f.origin)
 				store := credential.New(utils.UptermStateDir())
 				require.NoError(t, store.SetCurrent(f.origin))
-				before, err := os.ReadFile(profileFile(t, f.origin))
+				before, err := os.ReadFile(loginFile(t, f.origin))
 				require.NoError(t, err)
 				args := append([]string{cmd}, flag...)
 				if cmd == "host" {
@@ -181,12 +181,12 @@ func TestAnExplicitlyEmptyCloudURLChangesNothing(t *testing.T) {
 				require.Equal(t, 1, code)
 				require.Empty(t, stdout)
 				require.Equal(t, "upterm: --cloud-url is empty. Give the service's HTTPS origin, or leave the flag out to use the remembered service.\n", stderr)
-				after, err := os.ReadFile(profileFile(t, f.origin))
+				after, err := os.ReadFile(loginFile(t, f.origin))
 				require.NoError(t, err)
 				require.Equal(t, before, after)
 				got, err := store.Load(f.origin)
 				require.NoError(t, err)
-				require.Equal(t, profile, got)
+				require.Equal(t, login, got)
 				current, err := store.Current()
 				require.NoError(t, err)
 				require.Equal(t, f.origin, current)
@@ -203,7 +203,7 @@ func TestTheStartFailureNamesTheListForItsOwnService(t *testing.T) {
 	a := &startAPI{answers: []startAnswer{conflictAnswer(protocol.CodePredecessorChanged, testCloudSessionID, testLoginID)}}
 	srv := httptest.NewTLSServer(a)
 	t.Cleanup(srv.Close)
-	saveTestProfile(t, srv.URL)
+	saveTestLogin(t, srv.URL)
 	stdout, stderr, code := runBuilt(t, trustingBinary(t), []string{"UPTERMTEST_CA_FILE=" + writeCA(t, srv)}, "host", "--as", "work", "--cloud-url", srv.URL, "--detach", "--accept", "--", "true")
 	require.Equal(t, 1, code)
 	require.Empty(t, stdout)
@@ -233,7 +233,7 @@ func TestConcurrentLoginAndLogoutKeepTheNewCurrentService(t *testing.T) {
 	a, apiA := rememberingService(t)
 	b, apiB := rememberingService(t)
 	isolateCloud(t, "")
-	saveTestProfile(t, a.origin)
+	saveTestLogin(t, a.origin)
 	store := credential.New(utils.UptermStateDir())
 	require.NoError(t, store.SetCurrent(a.origin))
 	release, err := sessiondir.LockFile(context.Background(), filepath.Join(utils.UptermStateDir(), "cloud", "current.lock"))
@@ -272,7 +272,7 @@ func TestConcurrentLoginAndLogoutKeepTheNewCurrentService(t *testing.T) {
 
 func TestLogoutKeepsALoginReplacedDuringItsRequest(t *testing.T) {
 	isolateCloud(t, "")
-	old := saveTestProfile(t, testCloudURL)
+	old := saveTestLogin(t, testCloudURL)
 	store := credential.New(utils.UptermStateDir())
 	require.NoError(t, store.SetCurrent(testCloudURL))
 	arrived, proceed := make(chan struct{}), make(chan struct{})
@@ -325,7 +325,7 @@ func (w heldServiceOutput) Write(p []byte) (int, error) {
 
 func TestLogoutReleasesCurrentBeforeWritingOutput(t *testing.T) {
 	isolateCloud(t, "")
-	saveTestProfile(t, testCloudURL)
+	saveTestLogin(t, testCloudURL)
 	store := credential.New(utils.UptermStateDir())
 	require.NoError(t, store.SetCurrent(testCloudURL))
 	useCloudTransport(t, &fakeCloud{origin: testCloudURL, logout: http.StatusNoContent})

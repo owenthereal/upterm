@@ -156,7 +156,7 @@ func serveCloud(t *testing.T, f *fakeCloud) *httptest.Server {
 	return srv
 }
 
-func TestLoginSavesTheProfileAndPrintsNoSecret(t *testing.T) {
+func TestLoginSavesTheCLILoginAndPrintsNoSecret(t *testing.T) {
 	isolateCloud(t, "")
 	api := &fakeCloud{interval: 5, polls: []pollAnswer{approved}}
 	srv := serveCloud(t, api)
@@ -168,7 +168,7 @@ func TestLoginSavesTheProfileAndPrintsNoSecret(t *testing.T) {
 
 	got, err := credential.New(utils.UptermStateDir()).Load(srv.URL)
 	require.NoError(t, err)
-	require.Equal(t, credential.Profile{Version: 1, ServiceURL: srv.URL, AccountID: testAccountID, Username: "owner", LoginID: testLoginID, Credential: testPollSecret, CredentialExpiresAt: api.expires}, got)
+	require.Equal(t, credential.Login{Version: 1, ServiceURL: srv.URL, AccountID: testAccountID, Username: "owner", LoginID: testLoginID, Credential: testPollSecret, CredentialExpiresAt: api.expires}, got)
 
 	requests := api.seen()
 	require.Len(t, requests, 2)
@@ -220,7 +220,7 @@ func TestLoginNeedsAnHTTPSCloudURL(t *testing.T) {
 		for _, bad := range []string{"http://cloud.example", "https://user:secret@cloud.example", "https://cloud.example/v1?token=secret"} {
 			_, stderr, code = runCLI(t, cmd, "--cloud-url", bad)
 			require.Equal(t, 1, code, bad)
-			require.Equal(t, "upterm: --cloud-url: the Cloud service must be an HTTPS origin without credentials, path, query or fragment\n", stderr, bad)
+			require.Equal(t, "upterm: --cloud-url: the Upterm Cloud service must be an HTTPS origin without credentials, path, query or fragment\n", stderr, bad)
 		}
 	}
 }
@@ -238,7 +238,7 @@ func TestCloudURLComesFromEnvOrConfig(t *testing.T) {
 			isolateCloud(t, "")
 			api := &fakeCloud{logout: http.StatusNoContent}
 			srv := serveCloud(t, api)
-			saveTestProfile(t, srv.URL)
+			saveTestLogin(t, srv.URL)
 			args := []string{"logout"}
 			switch source {
 			case "env":
@@ -317,9 +317,9 @@ func TestCloudURLIsOneSetting(t *testing.T) {
 	})
 }
 
-// Logout revokes only the bearer it sends and removes only the saved login;
-// a session already running here is not touched. The saved login goes only
-// once Cloud confirms, so an unconfirmed logout can be retried.
+// Logout revokes only the bearer it sends and removes only the CLI login;
+// a session already running here is not touched. The CLI login goes only
+// once Upterm Cloud confirms, so an unconfirmed logout can be retried.
 func TestLogoutKeepsExistingRun(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -330,7 +330,7 @@ func TestLogoutKeepsExistingRun(t *testing.T) {
 		stderr  string
 	}{
 		{name: "confirmed", status: http.StatusNoContent, removed: true, stdout: "Logged out of ORIGIN.\n"},
-		{name: "unknown credential", status: http.StatusUnauthorized, removed: true, stdout: "Cloud did not recognize the saved login for ORIGIN; removed it.\n"},
+		{name: "unknown credential", status: http.StatusUnauthorized, removed: true, stdout: "Upterm Cloud did not recognize the CLI login for ORIGIN; removed it.\n"},
 		{name: "unavailable", status: http.StatusServiceUnavailable, stderr: unconfirmed},
 		{name: "rate limited", status: http.StatusTooManyRequests, stderr: unconfirmed},
 		{name: "server error", status: http.StatusInternalServerError, stderr: unconfirmed},
@@ -345,8 +345,8 @@ func TestLogoutKeepsExistingRun(t *testing.T) {
 
 			api := &fakeCloud{logout: tc.status}
 			srv := serveCloud(t, api)
-			saveTestProfile(t, srv.URL)
-			saved, err := os.ReadFile(profileFile(t, srv.URL))
+			saveTestLogin(t, srv.URL)
+			saved, err := os.ReadFile(loginFile(t, srv.URL))
 			require.NoError(t, err)
 			if tc.closed {
 				srv.Close()
@@ -363,10 +363,10 @@ func TestLogoutKeepsExistingRun(t *testing.T) {
 				require.Equal(t, cloudRequest{requests[0].at, "POST", "/v1/logout", "Bearer " + testPollSecret, "{}"}, requests[0])
 			}
 			if tc.removed {
-				_, err := os.Lstat(profileFile(t, srv.URL))
+				_, err := os.Lstat(loginFile(t, srv.URL))
 				require.ErrorIs(t, err, fs.ErrNotExist)
 			} else {
-				kept, err := os.ReadFile(profileFile(t, srv.URL))
+				kept, err := os.ReadFile(loginFile(t, srv.URL))
 				require.NoError(t, err)
 				require.Equal(t, saved, kept)
 			}
@@ -456,7 +456,7 @@ func TestLoginDoesNotChangeHostDefaults(t *testing.T) {
 		}
 		return err
 	}))
-	require.ElementsMatch(t, []string{"upterm.log", "cloud/current", "cloud/current.lock", "cloud/profiles/" + hex.EncodeToString(sum[:]) + ".json"}, files)
+	require.ElementsMatch(t, []string{"upterm.log", "cloud/current", "cloud/current.lock", "cloud/logins/" + hex.EncodeToString(sum[:]) + ".json"}, files)
 }
 
 // The client sends its next poll exactly one interval after the last answer:
@@ -515,13 +515,13 @@ func (h *heldTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 }
 
-// A Cloud request may take up to 15s. At 15s it is canceled, and a logout
-// whose outcome is then unknown keeps the saved login.
+// An Upterm Cloud request may take up to 15s. At 15s it is canceled, and a
+// logout whose outcome is then unknown keeps the CLI login.
 func TestCLIRequestDeadlineBoundary(t *testing.T) {
 	for _, answered := range []bool{true, false} {
 		t.Run(map[bool]string{true: "answered at 15s-1ns", false: "canceled at 15s"}[answered], func(t *testing.T) {
 			isolateCloud(t, "")
-			saveTestProfile(t, testCloudURL)
+			saveTestLogin(t, testCloudURL)
 			synctest.Test(t, func(t *testing.T) {
 				held := &heldTransport{arrived: make(chan *http.Request, 1), answer: make(chan *http.Response)}
 				useCloudTransport(t, held)
@@ -542,7 +542,7 @@ func TestCLIRequestDeadlineBoundary(t *testing.T) {
 					res := <-done
 					require.Equal(t, 0, res.code, res.stderr)
 					require.Equal(t, "Logged out of "+testCloudURL+".\n", res.stdout)
-					_, err := os.Lstat(profileFile(t, testCloudURL))
+					_, err := os.Lstat(loginFile(t, testCloudURL))
 					require.ErrorIs(t, err, fs.ErrNotExist)
 					return
 				}
@@ -553,23 +553,23 @@ func TestCLIRequestDeadlineBoundary(t *testing.T) {
 				res := <-done
 				require.Equal(t, 1, res.code)
 				require.Equal(t, unconfirmed, res.stderr)
-				_, err := os.Lstat(profileFile(t, testCloudURL))
-				require.NoError(t, err, "the unconfirmed logout removed the saved login")
+				_, err := os.Lstat(loginFile(t, testCloudURL))
+				require.NoError(t, err, "the unconfirmed logout removed the CLI login")
 			})
 		})
 	}
 }
 
-// A refusal ends the login with what Cloud said, and saves nothing.
+// A refusal ends the login with what Upterm Cloud said, and saves nothing.
 func TestLoginEndsWhenRefused(t *testing.T) {
 	for _, tc := range []struct {
 		status int
 		stderr string
 	}{
-		{http.StatusForbidden, "upterm: Cloud login was denied.\n"},
+		{http.StatusForbidden, "upterm: Upterm Cloud login was denied.\n"},
 		{http.StatusGone, "upterm: The login code expired. Run upterm login --cloud-url " + testCloudURL + " again.\n"},
-		{http.StatusUnauthorized, "upterm: Cloud did not accept this login. Run upterm login --cloud-url " + testCloudURL + " again.\n"},
-		{http.StatusBadRequest, "upterm: Cloud refused the login (HTTP 400).\n"},
+		{http.StatusUnauthorized, "upterm: Upterm Cloud did not accept this login. Run upterm login --cloud-url " + testCloudURL + " again.\n"},
+		{http.StatusBadRequest, "upterm: Upterm Cloud refused the login (HTTP 400).\n"},
 	} {
 		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
 			isolateCloud(t, "")
@@ -614,8 +614,8 @@ func TestLoginStopsPollingAtExpiry(t *testing.T) {
 	})
 }
 
-// A poll whose answer is lost, or that Cloud can't serve right now, is sent
-// again an interval later: polling repeats safely until approval.
+// A poll whose answer is lost, or that Upterm Cloud can't serve right now, is
+// sent again an interval later: polling repeats safely until approval.
 func TestLoginPollsAgainAfterATransientFailure(t *testing.T) {
 	isolateCloud(t, "")
 	synctest.Test(t, func(t *testing.T) {
@@ -646,7 +646,7 @@ func TestLoginAndLogoutEndWithTheirExitStatuses(t *testing.T) {
 	root := command.RootWith(Extension())
 	for path, want := range map[string]string{
 		"login":  "Exit status: 0 once the login is saved; 1 when it is denied, its code expires, it can't be saved, or for a usage or configuration error.",
-		"logout": "Exit status: 0 once the saved login is removed; 1 when there is none, when Cloud can't confirm the logout, or for a usage or configuration error.",
+		"logout": "Exit status: 0 once the CLI login is removed; 1 when there is none, when Upterm Cloud can't confirm the logout, or for a usage or configuration error.",
 	} {
 		c, _, err := root.Find([]string{path})
 		require.NoError(t, err, path)

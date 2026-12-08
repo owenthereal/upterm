@@ -89,10 +89,10 @@ func heldCases() []heldCase {
 		setup: func(t *testing.T) (*credential.Store, string) {
 			root := t.TempDir()
 			s := credential.New(root)
-			if err := s.Save(service, profile()); err != nil {
+			if err := s.Save(service, login()); err != nil {
 				t.Fatal(err)
 			}
-			return s, profilePath(root, service)
+			return s, loginPath(root, service)
 		},
 		change: func(s *credential.Store) error { return s.Delete(service) },
 	}}

@@ -86,10 +86,10 @@ upterm prints how to reach it. It still asks before starting it, on this
 terminal; with no terminal to ask in, --detach needs --accept.
 
 .PP
-Use --as NAME to host at your account's named address on Upterm Cloud after
+Use --as NAME to host at your account's session address on Upterm Cloud after
 running upterm login. Upterm Cloud is an optional managed service in preview,
-and its flags may change. Cloud hosting cannot be combined with --server,
---known-hosts, --skip-host-key-check, --proxy, --authorized-keys,
+and its flags may change. Hosting on Upterm Cloud cannot be combined with
+--server, --known-hosts, --skip-host-key-check, --proxy, --authorized-keys,
 --authorized-user or a per-service user flag on the command line. Values for
 those settings in the environment or configuration are ignored with a notice
 for that run.
@@ -122,7 +122,7 @@ reports the command's status.
 
 .PP
 \fB--as\fP=""
-	Host the session on Upterm Cloud as NAME, at your address OWNER+NAME, where only you can join it.
+	Host on Upterm Cloud as NAME, at your session address USERNAME+NAME, where only you can join it.
 
 .PP
 \fB--authorized-keys\fP=""
@@ -268,7 +268,7 @@ reports the command's status.
   # VS Code (Remote-SSH), which runs its server and forwards to its port:
   upterm host --detach --accept --authorized-user github:alice --allow-exec --allow-forwarding=loopback
 
-  # Host a Cloud session at your account's work address.
+  # Host a Cloud session at the session address USERNAME+work.
   upterm host --as work
 .EE
 

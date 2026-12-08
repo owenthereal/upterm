@@ -10,13 +10,13 @@ upterm-logout - Log out of Upterm Cloud
 
 
 .SH DESCRIPTION
-Log out of an Upterm Cloud service: Cloud stops accepting the saved login,
-and upterm removes it from this computer. Sessions already running are not
-stopped.
+Log out of an Upterm Cloud service: Upterm Cloud stops accepting the CLI
+login, and upterm removes it from this computer. Sessions already running are
+not stopped.
 
 .PP
-If Cloud can't confirm the logout, the saved login is kept, so you can run
-upterm logout again.
+If Upterm Cloud can't confirm the logout, the CLI login is kept, so you can
+run upterm logout again.
 
 .PP
 Logging out leaves the relay host keys upterm added to known_hosts, and your
@@ -32,8 +32,8 @@ Upterm Cloud is an optional managed service in preview, and its commands may
 change.
 
 .PP
-Exit status: 0 once the saved login is removed; 1 when there is none, when
-Cloud can't confirm the logout, or for a usage or configuration error.
+Exit status: 0 once the CLI login is removed; 1 when there is none, when
+Upterm Cloud can't confirm the logout, or for a usage or configuration error.
 
 
 .SH OPTIONS
@@ -52,7 +52,7 @@ Cloud can't confirm the logout, or for a usage or configuration error.
 
 .SH EXAMPLE
 .EX
-  # Log out of the Cloud service at https://cloud.example:
+  # Log out of the Upterm Cloud service at https://cloud.example:
   upterm logout --cloud-url https://cloud.example
 .EE
 

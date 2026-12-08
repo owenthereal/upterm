@@ -1,6 +1,6 @@
-// Package client implements the public Cloud HTTPS client, without provider or
-// database dependencies. Only the Cloud commands use it; standalone hosting
-// never does.
+// Package client implements the public Upterm Cloud HTTPS client, without
+// provider or database dependencies. Only the Upterm Cloud commands use it;
+// hosting an anonymous session never does.
 package client
 
 import (
@@ -20,9 +20,9 @@ import (
 
 var (
 	ErrInvalidService  = protocol.ErrInvalidServiceURL
-	ErrInvalidRequest  = errors.New("invalid Cloud request or credential")
-	ErrInvalidResponse = errors.New("invalid Cloud response; operation outcome unknown")
-	ErrUnavailable     = errors.New("Cloud unavailable; operation outcome unknown") //nolint:staticcheck // ST1005: Cloud is the product name in established user-visible wording.
+	ErrInvalidRequest  = errors.New("invalid Upterm Cloud request or credential")
+	ErrInvalidResponse = errors.New("invalid Upterm Cloud response; operation outcome unknown")
+	ErrUnavailable     = errors.New("Upterm Cloud unavailable; operation outcome unknown") //nolint:staticcheck // ST1005: Upterm Cloud is the product name in established user-visible wording.
 	// ErrReservationExpired is protocol.ErrReservationExpired: a start result
 	// that arrived past its activation deadline.
 	ErrReservationExpired = protocol.ErrReservationExpired
@@ -39,7 +39,7 @@ type APIError struct {
 	Code string
 	// CurrentSessionID and CurrentLoginID identify the session a start
 	// conflicted with and the login that started it. Only a conflict about a
-	// destination of the caller's own account carries them, and either may
+	// session address of the caller's own account carries them, and either may
 	// still be empty.
 	CurrentSessionID string
 	CurrentLoginID   string
@@ -47,9 +47,9 @@ type APIError struct {
 
 func (e *APIError) Error() string {
 	if e.Code != "" {
-		return fmt.Sprintf("Cloud returned HTTP %d (%s)", e.StatusCode, e.Code)
+		return fmt.Sprintf("Upterm Cloud returned HTTP %d (%s)", e.StatusCode, e.Code)
 	}
-	return fmt.Sprintf("Cloud returned HTTP %d", e.StatusCode)
+	return fmt.Sprintf("Upterm Cloud returned HTTP %d", e.StatusCode)
 }
 
 // maxBody bounds every request and response body.
@@ -90,12 +90,12 @@ func New(serviceURL string, httpClient *http.Client) (*Client, error) {
 // run key, and receives the committed result; a new invocation starts a new
 // operation instead. ErrReservationExpired is a result that arrived already
 // past its activation deadline, under which nothing may launch. accountID is
-// from the selected authenticated Cloud profile, not a human handle.
+// from the selected authenticated CLI login, not a human handle.
 func (c *Client) Start(ctx context.Context, accountID, credential string, request protocol.StartRequest) (protocol.StartResult, error) {
 	if c == nil || c.http == nil || !validCredential(credential) || request.Validate(accountID) != nil {
 		return protocol.StartResult{}, ErrInvalidRequest
 	}
-	request.DestinationName, _ = protocol.NormalizeDestination(request.DestinationName)
+	request.SessionName, _ = protocol.NormalizeSessionName(request.SessionName)
 	body, err := json.Marshal(request)
 	if err != nil {
 		return protocol.StartResult{}, ErrInvalidRequest
@@ -214,7 +214,7 @@ func apiError(response *http.Response) *APIError {
 	}
 	e.Code = wire.Code
 	switch wire.Code {
-	case protocol.CodeDestinationOccupied, protocol.CodeDifferentLogin, protocol.CodePredecessorChanged:
+	case protocol.CodeAddressOccupied, protocol.CodeDifferentLogin, protocol.CodePredecessorChanged:
 		e.CurrentSessionID, e.CurrentLoginID = wire.CurrentSessionID, wire.CurrentLoginID
 	}
 	return e

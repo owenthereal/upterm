@@ -23,8 +23,8 @@ const (
 	otherID   = "77777777-7777-4777-8777-777777777777"
 )
 
-func profile() credential.Profile {
-	return credential.Profile{
+func login() credential.Login {
+	return credential.Login{
 		Version:             1,
 		ServiceURL:          service,
 		AccountID:           accountID,
@@ -35,11 +35,11 @@ func profile() credential.Profile {
 	}
 }
 
-// profilePath is where the file for service lives under root, by the rule
+// loginPath is where the file for service lives under root, by the rule
 // itself rather than by asking the store.
-func profilePath(root, origin string) string {
+func loginPath(root, origin string) string {
 	sum := sha256.Sum256([]byte(origin))
-	return filepath.Join(root, "cloud", "profiles", hex.EncodeToString(sum[:])+".json")
+	return filepath.Join(root, "cloud", "logins", hex.EncodeToString(sum[:])+".json")
 }
 
 func requirePerm(t *testing.T, path string, want os.FileMode) {
@@ -75,19 +75,19 @@ func openedFileInfo(t *testing.T, path string) os.FileInfo {
 	return info
 }
 
-func TestProfileModeAndAtomicWrite(t *testing.T) {
+func TestLoginModeAndAtomicWrite(t *testing.T) {
 	root := t.TempDir()
 	s := credential.New(root)
-	p := profile()
+	p := login()
 	if err := s.Save(service, p); err != nil {
 		t.Fatal(err)
 	}
-	path := profilePath(root, service)
+	path := loginPath(root, service)
 	if got, err := s.Path("https://Cloud.Example:443/"); err != nil || got != path {
 		t.Fatalf("Path = %q, %v; want %q", got, err, path)
 	}
 	requirePerm(t, filepath.Join(root, "cloud"), 0o700)
-	requirePerm(t, filepath.Join(root, "cloud", "profiles"), 0o700)
+	requirePerm(t, filepath.Join(root, "cloud", "logins"), 0o700)
 	requirePerm(t, path, 0o600)
 
 	data, err := os.ReadFile(path)
@@ -121,15 +121,15 @@ func TestProfileModeAndAtomicWrite(t *testing.T) {
 	}
 	after := openedFileInfo(t, path)
 	if os.SameFile(before, after) {
-		t.Fatal("the profile was rewritten in place")
+		t.Fatal("the login was rewritten in place")
 	}
 	requirePerm(t, path, 0o600)
 	entries, err := os.ReadDir(filepath.Dir(path))
 	if err != nil || len(entries) != 1 {
-		t.Fatalf("profiles directory holds %v, %v", entries, err)
+		t.Fatalf("logins directory holds %v, %v", entries, err)
 	}
 
-	// A reader sees one whole profile or the other, never a partial file.
+	// A reader sees one whole login or the other, never a partial file.
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 	wg.Add(1)
@@ -163,19 +163,19 @@ func TestProfileModeAndAtomicWrite(t *testing.T) {
 
 // A credential file, or a directory holding one, that anyone but this user
 // can reach is refused, never read or written through.
-func TestProfileRejectsInsecureFiles(t *testing.T) {
+func TestLoginRejectsInsecureFiles(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("mode bits are not the boundary on Windows")
 	}
-	for _, target := range []string{"file", "profiles", "cloud"} {
+	for _, target := range []string{"file", "logins", "cloud"} {
 		t.Run(target, func(t *testing.T) {
 			root := t.TempDir()
 			s := credential.New(root)
-			if err := s.Save(service, profile()); err != nil {
+			if err := s.Save(service, login()); err != nil {
 				t.Fatal(err)
 			}
-			path := profilePath(root, service)
-			insecure, mode := map[string]string{"file": path, "profiles": filepath.Dir(path), "cloud": filepath.Dir(filepath.Dir(path))}[target], os.FileMode(0o755)
+			path := loginPath(root, service)
+			insecure, mode := map[string]string{"file": path, "logins": filepath.Dir(path), "cloud": filepath.Dir(filepath.Dir(path))}[target], os.FileMode(0o755)
 			if target == "file" {
 				mode = 0o644
 			}
@@ -186,7 +186,7 @@ func TestProfileRejectsInsecureFiles(t *testing.T) {
 			if _, err := s.Load(service); !errors.Is(err, credential.ErrInsecure) {
 				t.Fatalf("Load: %v", err)
 			}
-			next := profile()
+			next := login()
 			next.LoginID = otherID
 			if err := s.Save(service, next); !errors.Is(err, credential.ErrInsecure) {
 				t.Fatalf("Save: %v", err)
@@ -195,26 +195,26 @@ func TestProfileRejectsInsecureFiles(t *testing.T) {
 				t.Fatalf("Delete: %v", err)
 			}
 			if data, _ := os.ReadFile(path); string(data) != string(original) {
-				t.Fatal("an insecure profile was changed")
+				t.Fatal("an insecure login was changed")
 			}
 		})
 	}
 }
 
-func TestProfileRejectsSymlink(t *testing.T) {
-	for _, target := range []string{"file", "profiles", "cloud"} {
+func TestLoginRejectsSymlink(t *testing.T) {
+	for _, target := range []string{"file", "logins", "cloud"} {
 		t.Run(target, func(t *testing.T) {
 			root, elsewhere := t.TempDir(), t.TempDir()
-			path := profilePath(root, service)
-			// The link's target is a well-formed private profile, so only the
+			path := loginPath(root, service)
+			// The link's target is a well-formed private login, so only the
 			// link itself can be the reason it is refused.
-			if err := credential.New(elsewhere).Save(service, profile()); err != nil {
+			if err := credential.New(elsewhere).Save(service, login()); err != nil {
 				t.Fatal(err)
 			}
-			real := profilePath(elsewhere, service)
+			real := loginPath(elsewhere, service)
 			link, to := path, real
 			switch target {
-			case "profiles":
+			case "logins":
 				link, to = filepath.Dir(path), filepath.Dir(real)
 			case "cloud":
 				link, to = filepath.Dir(filepath.Dir(path)), filepath.Dir(filepath.Dir(real))
@@ -233,7 +233,7 @@ func TestProfileRejectsSymlink(t *testing.T) {
 			if _, err := s.Load(service); !errors.Is(err, credential.ErrInsecure) {
 				t.Fatalf("Load: %v", err)
 			}
-			next := profile()
+			next := login()
 			next.LoginID = otherID
 			if err := s.Save(service, next); !errors.Is(err, credential.ErrInsecure) {
 				t.Fatalf("Save: %v", err)
@@ -255,7 +255,7 @@ func TestProfileRejectsSymlink(t *testing.T) {
 	}
 }
 
-func TestProfileDelete(t *testing.T) {
+func TestLoginDelete(t *testing.T) {
 	root := t.TempDir()
 	s := credential.New(root)
 	if _, err := s.Load(service); !errors.Is(err, credential.ErrNotFound) {
@@ -264,7 +264,7 @@ func TestProfileDelete(t *testing.T) {
 	if err := s.Delete(service); err != nil {
 		t.Fatalf("Delete before any save: %v", err)
 	}
-	if err := s.Save(service, profile()); err != nil {
+	if err := s.Save(service, login()); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Delete(service); err != nil {
@@ -273,46 +273,46 @@ func TestProfileDelete(t *testing.T) {
 	if _, err := s.Load(service); !errors.Is(err, credential.ErrNotFound) {
 		t.Fatalf("Load after delete: %v", err)
 	}
-	if _, err := os.Lstat(profilePath(root, service)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(loginPath(root, service)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("file remains: %v", err)
 	}
 }
 
-// Only a complete, well-formed profile for exactly this service is saved or
+// Only a complete, well-formed login for exactly this service is saved or
 // loaded.
-func TestProfileRejectsInvalidContent(t *testing.T) {
+func TestLoginRejectsInvalidContent(t *testing.T) {
 	root := t.TempDir()
 	s := credential.New(root)
-	for name, change := range map[string]func(*credential.Profile){
-		"version":    func(p *credential.Profile) { p.Version = 2 },
-		"service":    func(p *credential.Profile) { p.ServiceURL = "https://other.example" },
-		"spelling":   func(p *credential.Profile) { p.ServiceURL = "https://CLOUD.example" },
-		"account":    func(p *credential.Profile) { p.AccountID = "account" },
-		"username":   func(p *credential.Profile) { p.Username = "Owner" },
-		"login":      func(p *credential.Profile) { p.LoginID = "" },
-		"credential": func(p *credential.Profile) { p.Credential = "bearer token" },
-		"no expiry":  func(p *credential.Profile) { p.CredentialExpiresAt = time.Time{} },
+	for name, change := range map[string]func(*credential.Login){
+		"version":    func(p *credential.Login) { p.Version = 2 },
+		"service":    func(p *credential.Login) { p.ServiceURL = "https://other.example" },
+		"spelling":   func(p *credential.Login) { p.ServiceURL = "https://CLOUD.example" },
+		"account":    func(p *credential.Login) { p.AccountID = "account" },
+		"username":   func(p *credential.Login) { p.Username = "Owner" },
+		"login":      func(p *credential.Login) { p.LoginID = "" },
+		"credential": func(p *credential.Login) { p.Credential = "bearer token" },
+		"no expiry":  func(p *credential.Login) { p.CredentialExpiresAt = time.Time{} },
 	} {
-		p := profile()
+		p := login()
 		change(&p)
-		if err := s.Save(service, p); !errors.Is(err, credential.ErrInvalidProfile) {
+		if err := s.Save(service, p); !errors.Is(err, credential.ErrInvalidLogin) {
 			t.Errorf("%s: saved: %v", name, err)
 		}
 	}
 	if _, err := s.Load(service); !errors.Is(err, credential.ErrNotFound) {
-		t.Fatalf("an invalid profile was written: %v", err)
+		t.Fatalf("an invalid login was written: %v", err)
 	}
 	// A time in another zone is the same instant, stored in UTC.
-	p := profile()
+	p := login()
 	p.CredentialExpiresAt = p.CredentialExpiresAt.In(time.FixedZone("x", 3600))
 	if err := s.Save(service, p); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.Load(service); err != nil || got != profile() {
+	if got, err := s.Load(service); err != nil || got != login() {
 		t.Fatalf("Load = %+v, %v", got, err)
 	}
 
-	valid, err := os.ReadFile(profilePath(root, service))
+	valid, err := os.ReadFile(loginPath(root, service))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,10 +334,10 @@ func TestProfileRejectsInvalidContent(t *testing.T) {
 			if content == string(valid) {
 				t.Fatal("the edit did not apply")
 			}
-			if err := os.WriteFile(profilePath(root, service), []byte(content), 0o600); err != nil {
+			if err := os.WriteFile(loginPath(root, service), []byte(content), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := s.Load(service); !errors.Is(err, credential.ErrInvalidProfile) {
+			if got, err := s.Load(service); !errors.Is(err, credential.ErrInvalidLogin) {
 				t.Fatalf("Load = %+v, %v", got, err)
 			}
 		})

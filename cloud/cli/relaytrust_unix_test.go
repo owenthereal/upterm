@@ -535,7 +535,7 @@ func TestHostRefreshesAnAuthorizedRelay(t *testing.T) {
 		t.Run(fmt.Sprint(authorized), func(t *testing.T) {
 			f, api := relayHostService(t)
 			isolateCloud(t, "")
-			saveTestProfile(t, f.origin)
+			saveTestLogin(t, f.origin)
 			store := credential.New(utils.UptermStateDir())
 			file, err := hostkeys.UserFile()
 			require.NoError(t, err)

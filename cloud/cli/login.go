@@ -25,14 +25,14 @@ import (
 // and the system's roots.
 var cloudTransport http.RoundTripper
 
-// minLoginPollInterval is the fastest upterm login polls: the interval Cloud
-// advertises, but never less than this.
+// minLoginPollInterval is the fastest upterm login polls: the interval
+// Upterm Cloud advertises, but never less than this.
 const minLoginPollInterval = 5 * time.Second
 
 const cloudURLHelp = "Use this HTTPS origin for Upterm Cloud, such as https://cloud.example. Otherwise use the configured or remembered service."
 
-// cloudMessage is a failure told as Cloud's sentences for the person at the
-// terminal, which end with a period as error strings don't.
+// cloudMessage is a failure told as Upterm Cloud's sentences for the person at
+// the terminal, which end with a period as error strings don't.
 type cloudMessage string
 
 func (m cloudMessage) Error() string { return string(m) }
@@ -40,8 +40,8 @@ func (m cloudMessage) Error() string { return string(m) }
 const (
 	// errLogoutUnconfirmed is a logout whose outcome is unknown: the
 	// credential may still work, so it stays saved for a retry.
-	errLogoutUnconfirmed = cloudMessage("Cloud logout is unconfirmed. Your local credential was kept so you can retry.")
-	errCloudUnavailable  = cloudMessage("Cloud is temporarily unavailable. Try again later.")
+	errLogoutUnconfirmed = cloudMessage("Upterm Cloud logout is unconfirmed. Your local credential was kept so you can retry.")
+	errCloudUnavailable  = cloudMessage("Upterm Cloud is temporarily unavailable. Try again later.")
 )
 
 // loginCmd is upterm login. cloudURL is the --cloud-url upterm host has too,
@@ -65,22 +65,23 @@ for this user, in a file under upterm's state directory that only you can read.
 A new login replaces the one saved for that service.
 
 Upterm Cloud is an optional managed service in preview, and its commands may
-change. Logging in makes this service current for Cloud commands. Hosting and
-joining ordinary sessions need no account.
+change. Logging in makes this service current for Upterm Cloud commands.
+Hosting and joining sessions without Upterm Cloud need no account.
 
 By default, upterm offers the public half of the SSH key that plain ssh would
 offer first without SSH configuration. Use -i to choose a key explicitly. A
-key added to your Cloud account by browser approval stays there after logout.
+key added to your Upterm Cloud account by browser approval stays there after
+logout.
 
-Before adding Cloud's relay keys to known_hosts, upterm asks for permission.
-Plain ssh does not refresh these keys. A computer used only for ssh keeps
-trusting a withdrawn relay key until the next upterm command that uses Cloud
-refreshes it. An SSH configuration that looks elsewhere for host keys
-does not see upterm's entries.
+Before adding Upterm Cloud's relay keys to known_hosts, upterm asks for
+permission. Plain ssh does not refresh these keys. A computer used only for
+ssh keeps trusting a withdrawn relay key until the next upterm command that
+uses Upterm Cloud refreshes it. An SSH configuration that looks elsewhere for
+host keys does not see upterm's entries.
 
 Exit status: 0 once the login is saved; 1 when it is denied, its code expires,
 it can't be saved, or for a usage or configuration error.`,
-		Example: `  # Log in to the Cloud service at https://cloud.example:
+		Example: `  # Log in to the Upterm Cloud service at https://cloud.example:
   upterm login --cloud-url https://cloud.example`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, args []string) error {
@@ -102,12 +103,12 @@ func logoutCmd(cloudURL *pflag.Flag) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "logout",
 		Short: "Log out of Upterm Cloud",
-		Long: `Log out of an Upterm Cloud service: Cloud stops accepting the saved login,
-and upterm removes it from this computer. Sessions already running are not
-stopped.
+		Long: `Log out of an Upterm Cloud service: Upterm Cloud stops accepting the CLI
+login, and upterm removes it from this computer. Sessions already running are
+not stopped.
 
-If Cloud can't confirm the logout, the saved login is kept, so you can run
-upterm logout again.
+If Upterm Cloud can't confirm the logout, the CLI login is kept, so you can
+run upterm logout again.
 
 Logging out leaves the relay host keys upterm added to known_hosts, and your
 permission to keep them current: the next login to this service refreshes
@@ -120,9 +121,9 @@ cloud/relays in upterm's state directory whose service_url is that address.
 Upterm Cloud is an optional managed service in preview, and its commands may
 change.
 
-Exit status: 0 once the saved login is removed; 1 when there is none, when
-Cloud can't confirm the logout, or for a usage or configuration error.`,
-		Example: `  # Log out of the Cloud service at https://cloud.example:
+Exit status: 0 once the CLI login is removed; 1 when there is none, when
+Upterm Cloud can't confirm the logout, or for a usage or configuration error.`,
+		Example: `  # Log out of the Upterm Cloud service at https://cloud.example:
   upterm logout --cloud-url https://cloud.example`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, args []string) error {
@@ -150,7 +151,7 @@ func cloudService(raw string) (string, *client.Client, error) {
 	return origin, c, nil
 }
 
-// login asks Cloud for a code, shows it, and polls until the login is
+// login asks Upterm Cloud for a code, shows it, and polls until the login is
 // approved, refused or its code expires; then saves it. The poll secret,
 // which becomes the login's bearer, is never printed or logged.
 func login(ctx context.Context, out, errOut io.Writer, cloudURL, identity string, supplied, browse bool, ask prompter) error {
@@ -205,7 +206,7 @@ func login(ctx context.Context, out, errOut io.Writer, cloudURL, identity string
 		browserResult = openLoginBrowser(challenge.VerificationURL)
 	}
 
-	// Each poll waits one interval after the last answer, so Cloud never
+	// Each poll waits one interval after the last answer, so Upterm Cloud never
 	// sees two closer together than that. None is sent at or after the
 	// code's expiry: it can't be approved then.
 	interval := max(time.Duration(challenge.PollIntervalSeconds)*time.Second, minLoginPollInterval)
@@ -245,8 +246,8 @@ func login(ctx context.Context, out, errOut io.Writer, cloudURL, identity string
 		if status.Status == protocol.LoginPending {
 			continue
 		}
-		profile := credential.Profile{
-			Version:             credential.ProfileVersion,
+		login := credential.Login{
+			Version:             credential.LoginVersion,
 			ServiceURL:          origin,
 			AccountID:           status.AccountID,
 			Username:            status.Username,
@@ -260,7 +261,7 @@ func login(ctx context.Context, out, errOut io.Writer, cloudURL, identity string
 			return err
 		}
 		defer release()
-		if err := store.Save(origin, profile); err != nil {
+		if err := store.Save(origin, login); err != nil {
 			return err
 		}
 		err = store.SetCurrent(origin)
@@ -296,7 +297,7 @@ func login(ctx context.Context, out, errOut io.Writer, cloudURL, identity string
 	}
 }
 
-// loginLabel names this login on Cloud's approval page: the computer's
+// loginLabel names this login on Upterm Cloud's approval page: the computer's
 // hostname, when a label can carry it.
 func loginLabel() string {
 	if name, err := os.Hostname(); err == nil && (protocol.LoginRequest{Label: name}).Validate() == nil {
@@ -338,35 +339,36 @@ func loginError(err error, origin string) error {
 	case errors.As(err, &apiErr):
 		switch code := apiErr.StatusCode; {
 		case code == http.StatusForbidden:
-			return cloudMessage("Cloud login was denied.")
+			return cloudMessage("Upterm Cloud login was denied.")
 		case code == http.StatusGone:
 			return loginExpired(origin)
 		case code == http.StatusUnauthorized:
-			return cloudMessage("Cloud did not accept this login. Run " + hint("upterm login", "", origin) + " again.")
+			return cloudMessage("Upterm Cloud did not accept this login. Run " + hint("upterm login", "", origin) + " again.")
 		case code == http.StatusTooManyRequests || code >= 500:
 			return errCloudUnavailable
 		default:
-			return cloudMessage(fmt.Sprintf("Cloud refused the login (HTTP %d).", code))
+			return cloudMessage(fmt.Sprintf("Upterm Cloud refused the login (HTTP %d).", code))
 		}
 	case errors.Is(err, client.ErrUnavailable):
 		return errCloudUnavailable
 	case errors.Is(err, client.ErrInvalidResponse):
-		return cloudMessage("Cloud sent a login response upterm can't use.")
+		return cloudMessage("Upterm Cloud sent a login response upterm can't use.")
 	}
 	return err
 }
 
-// logout revokes the saved login's credential and then removes it. Only
-// Cloud's confirmation, or its not knowing the credential at all, removes
-// it: any other outcome may have left it working, so it is kept for a retry.
-// Sessions are not touched, here or by Cloud.
+// logout revokes the CLI login's credential and then removes it. Only
+// Upterm Cloud's confirmation, or its not knowing the credential at all,
+// removes it: any other outcome may have left it working, so it is kept for a
+// retry.
+// Sessions are not touched, here or by Upterm Cloud.
 func logout(ctx context.Context, out io.Writer, cloudURL string, supplied bool) error {
 	origin, c, err := chosenService(cloudURL, supplied)
 	if err != nil {
 		return err
 	}
 	store := credential.New(utils.UptermStateDir())
-	profile, err := store.Load(origin)
+	login, err := store.Load(origin)
 	if errors.Is(err, credential.ErrNotFound) {
 		return cloudMessage(fmt.Sprintf("Not logged in to %s.", origin))
 	}
@@ -374,14 +376,14 @@ func logout(ctx context.Context, out io.Writer, cloudURL string, supplied bool) 
 		return err
 	}
 
-	err = c.Logout(ctx, profile.Credential)
+	err = c.Logout(ctx, login.Credential)
 	var apiErr *client.APIError
 	var line string
 	switch {
 	case err == nil:
 		line = fmt.Sprintf("Logged out of %s.", origin)
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized:
-		line = fmt.Sprintf("Cloud did not recognize the saved login for %s; removed it.", origin)
+		line = fmt.Sprintf("Upterm Cloud did not recognize the CLI login for %s; removed it.", origin)
 	default:
 		return errLogoutUnconfirmed
 	}
@@ -394,13 +396,13 @@ func logout(ctx context.Context, out io.Writer, cloudURL string, supplied bool) 
 	if err != nil && !errors.Is(err, credential.ErrNotFound) {
 		return err
 	}
-	if err == nil && latest != profile {
+	if err == nil && latest != login {
 		release()
 		_, err = fmt.Fprintf(out, "Logged out of the earlier login for %s; the newer local login was kept.\n", origin)
 		return err
 	}
 	if err := store.Delete(origin); err != nil {
-		return fmt.Errorf("the saved login for %s no longer works, but could not be removed: %w", origin, err)
+		return fmt.Errorf("the CLI login for %s no longer works, but could not be removed: %w", origin, err)
 	}
 	if err := store.ClearCurrent(origin); err != nil {
 		return err

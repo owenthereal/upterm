@@ -127,7 +127,7 @@ func sessionsRows(t *testing.T, out string) []map[string]any {
 	return rows
 }
 
-const sessionsUnavailable = "upterm: The sessions on your other computers could not be listed: Cloud is unavailable or refused.\n"
+const sessionsUnavailable = "upterm: The sessions on your other computers could not be listed: Upterm Cloud is unavailable or refused.\n"
 
 func TestListAllShowsAnotherLoginsSession(t *testing.T) {
 	f := startCloudService(t)
@@ -161,7 +161,7 @@ func TestListAllShowsAnotherLoginsSession(t *testing.T) {
 		a.serve(w, r)
 	}))
 	t.Cleanup(srv.Close)
-	saveTestProfile(t, srv.URL)
+	saveTestLogin(t, srv.URL)
 	_, stderr, code := sessionsRun(t, srv, "host", "--as", "work", "--cloud-url", srv.URL, "--detach", "--accept", "--", "cat")
 	require.Equal(t, 0, code, stderr)
 	stopAtEnd(t, "work")
@@ -229,7 +229,7 @@ func TestListAllFollowsEveryPage(t *testing.T) {
 		sessionsPage(w, p)
 	}
 	srv := sessionsServer(t, a)
-	saveTestProfile(t, srv.URL)
+	saveTestLogin(t, srv.URL)
 	out, stderr, code := sessionsRun(t, srv, "session", "list", "--all", "--cloud-url", srv.URL, "-o", "json")
 	require.Equal(t, 0, code, stderr)
 	require.Empty(t, stderr)
@@ -262,7 +262,7 @@ func TestListAllStopsOnACursorLoop(t *testing.T) {
 		sessionsPage(w, p)
 	}}
 	srv := sessionsServer(t, a)
-	saveTestProfile(t, srv.URL)
+	saveTestLogin(t, srv.URL)
 	out, stderr, code := sessionsRun(t, srv, "session", "list", "--all", "--cloud-url", srv.URL, "-o", "json")
 	require.Equal(t, 1, code)
 	require.Equal(t, sessionsUnavailable, stderr)
@@ -289,7 +289,7 @@ func TestListAllStopsWhenCancelled(t *testing.T) {
 		sessionsPage(w, p)
 	}}
 	srv := sessionsServer(t, a)
-	saveTestProfile(t, srv.URL)
+	saveTestLogin(t, srv.URL)
 	useCloudTransport(t, srv.Client().Transport)
 	// Execute the public command with a cancellable context; native list writes to os.Stdout.
 	outFile, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
@@ -336,8 +336,8 @@ func TestListAllTakesItsServiceFromTheFlag(t *testing.T) {
 	a := &sessionsAPI{page: func(w http.ResponseWriter, r *http.Request) { sessionsPage(w, sessionsOne()) }}
 	b := &sessionsAPI{page: func(w http.ResponseWriter, r *http.Request) { sessionsPage(w, sessionsOne()) }}
 	sa, sb := sessionsServer(t, a), sessionsServer(t, b)
-	saveTestProfile(t, sa.URL)
-	saveTestProfile(t, sb.URL)
+	saveTestLogin(t, sa.URL)
+	saveTestLogin(t, sb.URL)
 	require.NoError(t, os.MkdirAll(filepath.Dir(utils.UptermConfigFilePath()), 0o700))
 	require.NoError(t, os.WriteFile(utils.UptermConfigFilePath(), []byte(serviceConfig(sa.URL)), 0o600))
 	for _, tc := range []struct {
@@ -392,19 +392,19 @@ func TestListAllWhenCloudIsDown(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]string{"code": protocol.CodeUnavailable, "message": testPollSecret})
 			}}
 			srv := sessionsServer(t, a)
-			p := saveTestProfile(t, srv.URL)
-			before, err := os.ReadFile(profileFile(t, srv.URL))
+			p := saveTestLogin(t, srv.URL)
+			before, err := os.ReadFile(loginFile(t, srv.URL))
 			require.NoError(t, err)
 			out, stderr, code := sessionsRun(t, srv, "session", "list", "--all", "--cloud-url", srv.URL, "-o", "json")
 			require.Equal(t, 1, code)
 			want := sessionsUnavailable
 			if status == 401 {
-				want = "upterm: Cloud did not accept the saved login for " + srv.URL + ", so the sessions on your other computers are not listed. Run upterm login --cloud-url " + srv.URL + " again.\n"
+				want = "upterm: Upterm Cloud did not accept the CLI login for " + srv.URL + ", so the sessions on your other computers are not listed. Run upterm login --cloud-url " + srv.URL + " again.\n"
 			}
 			require.Equal(t, want, stderr)
 			require.Len(t, sessionsRows(t, out), 1)
 			sessionsRequests(t, a, []string{""}, 0)
-			after, err := os.ReadFile(profileFile(t, srv.URL))
+			after, err := os.ReadFile(loginFile(t, srv.URL))
 			require.NoError(t, err)
 			require.Equal(t, before, after)
 			got, err := credential.New(utils.UptermStateDir()).Load(srv.URL)
@@ -415,11 +415,11 @@ func TestListAllWhenCloudIsDown(t *testing.T) {
 	}
 }
 func TestListWithoutAllAsksCloudNothing(t *testing.T) {
-	a := &sessionsAPI{page: func(w http.ResponseWriter, r *http.Request) { t.Error("ordinary list contacted Cloud") }}
+	a := &sessionsAPI{page: func(w http.ResponseWriter, r *http.Request) { t.Error("ordinary list contacted Upterm Cloud") }}
 	srv := sessionsServer(t, a)
 	isolateCloud(t, serviceConfig(srv.URL))
 	sessionsLocal(t)
-	saveTestProfile(t, srv.URL)
+	saveTestLogin(t, srv.URL)
 	for _, args := range [][]string{{"session", "list"}, {"session", "list", "-o", "json"}} {
 		out, stderr, code := sessionsRun(t, srv, args...)
 		require.Equal(t, 0, code, stderr)
@@ -442,7 +442,7 @@ func TestListAllRefreshDiagnosticsKeepJSONAndStatus(t *testing.T) {
 			next := relayManifest(t, 7, relayPublic(t))
 			a := &sessionsAPI{manifest: next, page: func(w http.ResponseWriter, r *http.Request) { sessionsPage(w, sessionsOne()) }}
 			srv := sessionsServer(t, a)
-			saveTestProfile(t, srv.URL)
+			saveTestLogin(t, srv.URL)
 			e := whoamiTrust(t, srv.URL, old)
 			want := ""
 			before := relayRead(t, e.file)

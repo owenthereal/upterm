@@ -31,7 +31,7 @@ const (
 	testPollSecret = "utc1_sentinel-poll-secret"
 	testCloudURL   = "https://cloud.test"
 	pollPath       = "/v1/logins/poll"
-	unconfirmed    = "upterm: Cloud logout is unconfirmed. Your local credential was kept so you can retry.\n"
+	unconfirmed    = "upterm: Upterm Cloud logout is unconfirmed. Your local credential was kept so you can retry.\n"
 )
 
 func TestMain(m *testing.M) {
@@ -56,8 +56,8 @@ func TestMain(m *testing.M) {
 
 // isolateCloud gives the test, and every upterm it runs, state, runtime and
 // config directories and a home of their own, short enough for a session's
-// sockets, with config as the config file, and no Cloud service from the
-// environment. It returns the directory that holds them.
+// sockets, with config as the config file, and no Upterm Cloud service from
+// the environment. It returns the directory that holds them.
 func isolateCloud(t *testing.T, config string) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "uc")
@@ -158,14 +158,14 @@ func runCLI(t *testing.T, args ...string) (stdout, stderr string, code int) {
 	return res.stdout, res.stderr, res.code
 }
 
-func saveTestProfile(t *testing.T, origin string) credential.Profile {
+func saveTestLogin(t *testing.T, origin string) credential.Login {
 	t.Helper()
-	p := credential.Profile{Version: 1, ServiceURL: origin, AccountID: testAccountID, Username: "owner", LoginID: testLoginID, Credential: testPollSecret, CredentialExpiresAt: time.Now().Add(24 * time.Hour).UTC()}
+	p := credential.Login{Version: 1, ServiceURL: origin, AccountID: testAccountID, Username: "owner", LoginID: testLoginID, Credential: testPollSecret, CredentialExpiresAt: time.Now().Add(24 * time.Hour).UTC()}
 	require.NoError(t, credential.New(utils.UptermStateDir()).Save(origin, p))
 	return p
 }
 
-func profileFile(t *testing.T, origin string) string {
+func loginFile(t *testing.T, origin string) string {
 	t.Helper()
 	path, err := credential.New(utils.UptermStateDir()).Path(origin)
 	require.NoError(t, err)
@@ -228,15 +228,15 @@ func built(t *testing.T, pkg string) string {
 	return bin
 }
 
-// uptermBinary is the built cmd/upterm, upterm composed with the Cloud
+// uptermBinary is the built cmd/upterm, upterm composed with the Upterm Cloud
 // command line.
 func uptermBinary(t *testing.T) string {
 	return built(t, "github.com/owenthereal/upterm/cmd/upterm")
 }
 
-// trustingBinary is cmd/upterm's main built to trust, as well, the
-// certificate authority UPTERMTEST_CA_FILE names, for a test whose Cloud
-// service is served on loopback.
+// trustingBinary is cmd/upterm's main built to trust, as well, the certificate
+// authority UPTERMTEST_CA_FILE names, for a test whose Upterm Cloud service is
+// served on loopback.
 func trustingBinary(t *testing.T) string {
 	return built(t, "github.com/owenthereal/upterm/cloud/cli/internal/uptermtest")
 }
