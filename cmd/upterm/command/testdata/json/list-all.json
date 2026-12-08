@@ -1,0 +1,77 @@
+[
+  {
+    "access": "anyone",
+    "adminSocket": "PATH",
+    "attachSocket": "PATH",
+    "clientCount": 0,
+    "command": "bash",
+    "countsKnown": true,
+    "guestCount": 0,
+    "host": "ssh://127.0.0.1:2222",
+    "joinCommand": "upterm join ssh://sid-1:MTI3LjAuMC4xOjIyMjI=@127.0.0.1:2222",
+    "joinStateSource": "record",
+    "launchId": "LAUNCH",
+    "name": "answering",
+    "pid": "PID",
+    "reason": "unknown",
+    "sessionId": "sid-1",
+    "sshCommand": "ssh sid-1:MTI3LjAuMC4xOjIyMjI=@127.0.0.1 -p 2222",
+    "status": "ready"
+  },
+  {
+    "adminSocket": "PATH",
+    "attachSocket": "PATH",
+    "clientCount": 0,
+    "command": "bash",
+    "countsKnown": false,
+    "guestCount": 0,
+    "joinStateSource": "record",
+    "launchId": "LAUNCH",
+    "name": "starting",
+    "pid": "PID",
+    "reason": "unknown",
+    "status": "starting"
+  },
+  {
+    "clientCount": 0,
+    "command": "bash",
+    "computer": "laptop",
+    "countsKnown": false,
+    "delegation": {
+      "account": "octo",
+      "authority": "Example",
+      "externalSessionId": "a",
+      "guestAddress": "octo+alpha",
+      "links": [],
+      "login": "laptop-login",
+      "notes": [],
+      "service": "https://cloud.example",
+      "sshCommand": "ssh octo+alpha@relay.example"
+    },
+    "guestCount": 0,
+    "host": "relay.example",
+    "name": "alpha",
+    "status": "starting"
+  },
+  {
+    "clientCount": 0,
+    "command": "sh",
+    "computer": "desktop",
+    "countsKnown": false,
+    "delegation": {
+      "account": "octo",
+      "authority": "Example",
+      "externalSessionId": "z",
+      "guestAddress": "octo+zeta",
+      "links": [],
+      "login": "desktop-login",
+      "notes": [],
+      "service": "https://cloud.example",
+      "sshCommand": "ssh octo+zeta@relay.example -p 2222"
+    },
+    "guestCount": 0,
+    "host": "relay.example:2222",
+    "name": "zeta",
+    "status": "ready"
+  }
+]

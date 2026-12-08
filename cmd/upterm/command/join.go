@@ -290,7 +290,7 @@ func (f *joinFlags) run(c *cobra.Command, _ []string) error {
 // answered on stdin, once what was typed there before it is dropped.
 func (f *joinFlags) prompts(st *joinStatus, stdin *os.File, stdout io.Writer, proxied bool) (passphrasePrompt, *relayKeys) {
 	out := st.promptOut(stdout)
-	flush := func() error { return flushInput(stdin) }
+	flush := func() error { return tty.FlushInput(stdin) }
 	kh := host.KnownHosts{File: f.knownHosts, Stdout: out, Proxied: proxied}
 	if f.skipHostKeyCheck {
 		// Nothing is asked. Recording a new key says so on a line of the
@@ -336,7 +336,7 @@ func takeTerminal(raw *rawTerminal) error {
 	if err := raw.enter(); err != nil {
 		return fmt.Errorf("unable to set terminal to raw mode: %w", err)
 	}
-	if err := flushInput(raw.f); err != nil {
+	if err := tty.FlushInput(raw.f); err != nil {
 		return fmt.Errorf("unable to drop the keys typed before joining: %w", err)
 	}
 	return nil

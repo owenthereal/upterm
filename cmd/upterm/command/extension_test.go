@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -395,6 +396,104 @@ func TestPrepareRunsBeforeAnyNetworkOrNameWork(t *testing.T) {
 	require.Equal(t, 1, spawns)
 }
 
+func TestAnOrdinaryRunFailsTheSameWithAnExtension(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	malformed := filepath.Join(t.TempDir(), "authorized_keys")
+	require.NoError(t, os.WriteFile(malformed, []byte("not a public key\n"), 0o600))
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"server before missing keys", []string{"--server", "ftp://x", "--authorized-keys", missing}},
+		{"malformed keys", []string{"--authorized-keys", malformed}},
+		{"output before user", []string{"--authorized-user", "nosuchscheme:x", "--output", "yaml"}},
+		{"missing keys", []string{"--authorized-keys", missing}},
+		{"empty service user", []string{"--github-user", ""}},
+		{"valid flags", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := func(ext *Extension) (string, string, int) {
+				restoreFlags(t)
+				inProcessHostEnv(t)
+				args := append([]string{"host"}, tc.args...)
+				if ext == nil {
+					return runCLI(t, args...)
+				}
+				return runCLIWith(t, ext, args...)
+			}
+			wantOut, wantErr, wantCode := run(nil)
+			var calls int
+			ext := testExtension(func(context.Context, HostOptions) (Prepared, error) {
+				calls++
+				return Prepared{}, nil
+			})
+			stdout, stderr, code := run(ext)
+			require.Equal(t, wantOut, stdout)
+			require.Equal(t, wantErr, stderr)
+			require.Equal(t, wantCode, code)
+			require.Equal(t, 1, calls)
+		})
+	}
+}
+
+func TestADelegatedRunDropsUnreadableSettingsFromEnvAndConfig(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	malformed := filepath.Join(t.TempDir(), "authorized_keys")
+	require.NoError(t, os.WriteFile(malformed, []byte("not a public key\n"), 0o600))
+	for _, tc := range []struct {
+		name, config, env, flag string
+		source                  FlagSource
+		args                    []string
+	}{
+		{name: "user from env", env: "UPTERM_AUTHORIZED_USER", flag: "authorized-user", source: SourceEnv},
+		{name: "missing keys from config", config: fmt.Sprintf("authorized-keys: %q\n", missing), flag: "authorized-keys", source: SourceConfig},
+		{name: "malformed keys from config", config: fmt.Sprintf("authorized-keys: %q\n", malformed), flag: "authorized-keys", source: SourceConfig},
+		{name: "user from command line", flag: "authorized-user", source: SourceCommandLine, args: []string{"--authorized-user", "nosuchscheme:x"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			restoreFlags(t)
+			inProcessHostEnv(t)
+			withConfig(t, tc.config)
+			if tc.env != "" {
+				t.Setenv(tc.env, "nosuchscheme:x")
+			}
+			var prepared HostOptions
+			ext := testExtension(func(_ context.Context, opts HostOptions) (Prepared, error) {
+				prepared = opts
+				return Prepared{Delegated: true}, nil
+			})
+			handoffs := make(chan Handoff, 1)
+			ext.Broker = func(_ context.Context, h Handoff) (host.Broker, error) {
+				handoffs <- h
+				return nil, errStop
+			}
+			inProcessDelegatedDaemons(t, ext, []string{"true"})
+			args := append([]string{"host", "--detach", "--accept"}, tc.args...)
+			_, stderr, code := runCLIWith(t, ext, append(args, "--", "true")...)
+			require.Equal(t, 1, code)
+			require.Equal(t, tc.source, prepared.Flags[tc.flag].Source)
+			require.Empty(t, prepared.AuthorizedKeys)
+			require.Empty(t, prepared.UserRefs)
+			if tc.source == SourceCommandLine {
+				_, err := host.ParseUserRef("nosuchscheme:x")
+				require.Error(t, err)
+				require.Equal(t, "upterm: "+err.Error()+"\n", stderr)
+				require.Empty(t, handoffs)
+				return
+			}
+			require.Contains(t, stderr, errStop.Error())
+			require.Len(t, handoffs, 1, stderr)
+			handoff := <-handoffs
+			for _, opts := range []HostOptions{prepared, handoff.Options} {
+				require.Empty(t, opts.AuthorizedKeys)
+				require.Empty(t, opts.UserRefs)
+				require.Equal(t, tc.source, opts.Flags[tc.flag].Source)
+				require.NotEmpty(t, opts.Flags[tc.flag].Value)
+			}
+		})
+	}
+}
+
 // A delegated run's checks skip only --server and the default
 // --known-hosts, which its placement replaces.
 func TestADelegatedRunSkipsOnlyTheRelaysChecks(t *testing.T) {
@@ -528,6 +627,157 @@ func TestNormalizedNamesAreClaimed(t *testing.T) {
 	err = runWithNormalizedNames(discardLogger(), "", func() string { return "x" }, func(string) (string, error) { return "a/b", nil },
 		func(string) error { t.Fatal("ran under an invalid name"); return nil })
 	require.EqualError(t, err, sessiondir.ValidateName("a/b").Error())
+}
+
+func TestPreparedDefaultNameNamesTheRun(t *testing.T) {
+	for _, tc := range []struct {
+		name, defaultName, explicit, want string
+		held                              bool
+	}{
+		{name: "default", defaultName: "work", want: "work"},
+		{name: "command line", defaultName: "work", explicit: "other", want: "other"},
+		{name: "taken", defaultName: "work", held: true},
+		{name: "invalid", defaultName: "no/such"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			restoreFlags(t)
+			inProcessHostEnv(t)
+			if tc.held {
+				heldReady(t, "work")
+			}
+			draws, normalizations := 0, 0
+			origDraw := drawName
+			t.Cleanup(func() { drawName = origDraw })
+			drawName = func([]string) string { draws++; return "drawn" }
+			seen := make(chan Handoff, 1)
+			ext := testExtension(func(context.Context, HostOptions) (Prepared, error) {
+				return Prepared{
+					Delegated: true, DefaultName: tc.defaultName,
+					NormalizeName: func(name string) (string, error) {
+						normalizations++
+						return name, nil
+					},
+				}, nil
+			})
+			ext.Broker = func(_ context.Context, h Handoff) (host.Broker, error) {
+				return placeFunc(func(context.Context, host.Run) (host.Placement, error) {
+					seen <- h
+					return host.Placement{}, errStop
+				}), nil
+			}
+			inProcessDelegatedDaemons(t, ext, []string{"true"})
+			args := []string{"host", "--detach", "--accept"}
+			if tc.explicit != "" {
+				args = append(args, "--name", tc.explicit)
+			}
+			_, stderr, code := runCLIWith(t, ext, append(args, "--", "true")...)
+			require.Equal(t, 1, code, stderr)
+			require.Zero(t, draws, "a default or given name must never be redrawn")
+			if tc.explicit == "" {
+				require.Zero(t, normalizations, "the extension's default name must not be normalized")
+			}
+			switch {
+			case tc.held:
+				require.Equal(t, "upterm: a running session is already named work; attach with upterm attach work, or pick another --name\n", stderr)
+				require.Empty(t, seen)
+			case tc.want == "":
+				require.Equal(t, "upterm: "+sessiondir.ValidateName("no/such").Error()+"\n", stderr)
+				require.Empty(t, seen)
+			default:
+				require.Len(t, seen, 1, stderr)
+				require.Equal(t, tc.want, (<-seen).Name)
+			}
+		})
+	}
+}
+
+func TestPreparedNoticesArePrintedOnce(t *testing.T) {
+	for _, delegated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("delegated=%v", delegated), func(t *testing.T) {
+			restoreFlags(t)
+			inProcessHostEnv(t)
+			prepares := 0
+			ext := testExtension(func(context.Context, HostOptions) (Prepared, error) {
+				prepares++
+				return Prepared{Delegated: delegated, Notices: []string{"first", "second"}}, nil
+			})
+			ext.Broker = func(context.Context, Handoff) (host.Broker, error) { return nil, errStop }
+			// Both session paths run here too, sharing the captured stderr.
+			// A notice from the session would appear a second time.
+			inProcessDelegatedDaemons(t, ext, []string{"true"})
+			_, stderr, code := runCLIWith(t, ext, "host", "--detach", "--accept", "--server", "ssh://127.0.0.1:1", "--", "true")
+			require.Equal(t, 1, code, stderr)
+			require.Equal(t, 1, prepares)
+			require.True(t, strings.HasPrefix(stderr, "upterm: first\nupterm: second\n"), stderr)
+			require.Equal(t, 1, strings.Count(stderr, "upterm: first\n"))
+			require.Equal(t, 1, strings.Count(stderr, "upterm: second\n"))
+		})
+	}
+}
+
+func TestPreparedNoticesStayOutOfTheSessionProcess(t *testing.T) {
+	for _, delegated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("delegated=%v", delegated), func(t *testing.T) {
+			restoreFlags(t)
+			inProcessHostEnv(t)
+			prepares := 0
+			ext := testExtension(func(context.Context, HostOptions) (Prepared, error) {
+				prepares++
+				return Prepared{Delegated: delegated, Notices: []string{"first", "second"}}, nil
+			})
+			ext.Broker = func(context.Context, Handoff) (host.Broker, error) { return nil, errStop }
+			var handoff string
+			if delegated {
+				var err error
+				handoff, err = encodeHandoff(Handoff{Name: "kf"}, nil)
+				require.NoError(t, err)
+			}
+			r, w, err := os.Pipe()
+			require.NoError(t, err)
+			defer func() { _ = r.Close(); _ = w.Close() }()
+			orig := os.Stderr
+			os.Stderr = w
+			defer func() { os.Stderr = orig }()
+			require.NoError(t, sessionPreRun(t, ext, handoff, "--server", "ssh://127.0.0.1:1", "--accept", "--detach"))
+			daemonFailure(t, ext, daemonHandoff)
+			require.NoError(t, w.Close())
+			stderr, err := io.ReadAll(r)
+			require.NoError(t, err)
+			require.Empty(t, string(stderr))
+			require.Zero(t, prepares)
+		})
+	}
+}
+
+func TestConfiguredValue(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+		env          *string
+		want         FlagValue
+		badConfig    bool
+	}{
+		{name: "default", want: FlagValue{Source: SourceDefault}},
+		{name: "config", config: "extensions:\n  demo:\n    addr: a\n", want: FlagValue{Value: "a", Source: SourceConfig}},
+		{name: "environment", config: "extensions:\n  demo:\n    addr: a\n", env: new("b"), want: FlagValue{Value: "b", Source: SourceEnv}},
+		{name: "invalid config", config: "extensions: [\n", env: new("b"), badConfig: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("UPTERM_ADDR", "")
+			require.NoError(t, os.Unsetenv("UPTERM_ADDR"))
+			if tc.env != nil {
+				t.Setenv("UPTERM_ADDR", *tc.env)
+			}
+			withConfig(t, tc.config)
+			got, err := ConfiguredValue("demo", "addr")
+			if tc.badConfig {
+				require.ErrorContains(t, err, "failed to read config file "+utils.UptermConfigFilePath())
+				require.ErrorContains(t, err, "While parsing config")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
 }
 
 // inProcessDelegatedDaemons is inProcessDaemons for a delegated run: each

@@ -530,3 +530,13 @@ func TestCurrentJSONGoldenForcedGuestPolicy(t *testing.T) {
 	require.Equal(t, 0, code, stderr)
 	requireGoldenWith(t, "current-forced", stdout, newDaemonSSHConfig("build"))
 }
+
+func TestListAllJSONGolden(t *testing.T) {
+	setupSessionRoots(t)
+	buildReady(t, "answering")
+	buildStarting(t, "starting")
+	out, stderr, code := runCLIWith(t, remoteExtension(otherSessions()), "session", "list", "--all", "-o", "json")
+	require.Equal(t, 0, code, stderr)
+	require.Empty(t, stderr)
+	requireGoldenWith(t, "list-all", out, map[string]any{"sshConfig": "Host answering\n  HostName 127.0.0.1\n  User \"sid-1:MTI3LjAuMC4xOjIyMjI=\"\n  Port 2222"}, map[string]any{}, map[string]any{}, map[string]any{})
+}

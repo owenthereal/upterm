@@ -1,0 +1,27 @@
+{
+  "manifest_response": {"nonce":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8","sequence":1793361600000,"host_keys":["AAAAC3NzaC1lZDI1NTE5AAAAIIqI4910CfGV/VLbLTy6XXLKZwm/HZQSG/N0iAG0D29c","AAAAC3NzaC1lZDI1NTE5AAAAIIE5dw6ofRdfVqNUZsNMfszLjYqRtO43ol32D1uPybOU"]},
+  "manifest_response_relay": {"nonce":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8","sequence":1793361600000,"host_keys":["AAAAC3NzaC1lZDI1NTE5AAAAIIqI4910CfGV/VLbLTy6XXLKZwm/HZQSG/N0iAG0D29c","AAAAC3NzaC1lZDI1NTE5AAAAIIE5dw6ofRdfVqNUZsNMfszLjYqRtO43ol32D1uPybOU"],"relay":{"host":"relay.example","port":22}},
+
+  "login_request_key": {"label":"laptop","ssh_public_key":"AAAAC3NzaC1lZDI1NTE5AAAAIO1JKMYo0cLG6ukDOJBZlWEpWSc6XGP5NjbBRhSshzfR"},
+  "login_status_approved_key_added": {"status":"approved","account_id":"11111111-1111-4111-8111-111111111111","username":"owner","login_id":"44444444-4444-4444-8444-444444444444","credential_expires_at":"2026-12-27T12:00:00Z","ssh_key":"added"},
+  "login_status_approved_key_already": {"status":"approved","account_id":"11111111-1111-4111-8111-111111111111","username":"owner","login_id":"44444444-4444-4444-8444-444444444444","credential_expires_at":"2026-12-27T12:00:00Z","ssh_key":"already"},
+  "login_status_approved_key_not_added": {"status":"approved","account_id":"11111111-1111-4111-8111-111111111111","username":"owner","login_id":"44444444-4444-4444-8444-444444444444","credential_expires_at":"2026-12-27T12:00:00Z","ssh_key":"not_added"},
+  "login_info": {"account_id":"11111111-1111-4111-8111-111111111111","username":"owner","login_id":"44444444-4444-4444-8444-444444444444","label":"laptop","credential_expires_at":"2026-12-27T12:00:00Z"},
+
+  "session_list": {"relay":{"host":"relay.example","port":22},"sessions":[{"session_id":"33333333-3333-4333-8333-333333333333","canonical_address":"owner+work","command_label":"sh","phase":"ready","login_id":"44444444-4444-4444-8444-444444444444","login_label":"laptop"}]},
+  "session_list_next": {"relay":{"host":"relay.example","port":22},"sessions":[{"session_id":"33333333-3333-4333-8333-333333333333","canonical_address":"owner+work","command_label":"sh","phase":"starting","login_id":"44444444-4444-4444-8444-444444444444","login_label":"laptop"}],"next":"33333333-3333-4333-8333-333333333333"},
+
+  "start_request_legacy": {"operation_id":"55555555-5555-4555-8555-555555555555","destination_name":"work","run_public_key":"AAAAC3NzaC1lZDI1NTE5AAAAIDtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdop","routing_id":"0123456789abcdefghij","command_label":"sh","capabilities":["shell","sftp"]},
+  "start_result_legacy": {"operation_id":"55555555-5555-4555-8555-555555555555","session":{"account_id":"11111111-1111-4111-8111-111111111111","session_id":"33333333-3333-4333-8333-333333333333"},"destination_id":"22222222-2222-4222-8222-222222222222","routing_id":"0123456789abcdefghij","canonical_address":"owner+work","activation_deadline":"2026-10-30T12:02:00Z","protocol":"cloud_v1","relay":{"host":"relay.example","port":22,"host_keys":["AAAAC3NzaC1lZDI1NTE5AAAAIIqI4910CfGV/VLbLTy6XXLKZwm/HZQSG/N0iAG0D29c"]}},
+
+  "start_request_grants_generated": {"operation_id":"55555555-5555-4555-8555-555555555555","destination_name":"quiet-otter-7","run_public_key":"AAAAC3NzaC1lZDI1NTE5AAAAIDtqJ7zOtqQtYqOo0CpvDXNlMhV3HeJDpjrASKGLWdop","routing_id":"0123456789abcdefghij","command_label":"sh","capabilities":["shell","sftp"],"destination_kind":"generated","grants":[{"kind":"github","github_user":"octocat"},{"kind":"keys","keys":["AAAAC3NzaC1lZDI1NTE5AAAAIO1JKMYo0cLG6ukDOJBZlWEpWSc6XGP5NjbBRhSshzfR","AAAAC3NzaC1lZDI1NTE5AAAAIMqTrBcFGHBx1nuDx/8O/oEI6OxFMFdddyaHkzPb2r58"]}]},
+  "start_result_grants": {"operation_id":"55555555-5555-4555-8555-555555555555","session":{"account_id":"11111111-1111-4111-8111-111111111111","session_id":"33333333-3333-4333-8333-333333333333"},"destination_id":"22222222-2222-4222-8222-222222222222","routing_id":"0123456789abcdefghij","canonical_address":"owner+quiet-otter-7","activation_deadline":"2026-10-30T12:02:00Z","protocol":"cloud_v1","relay":{"host":"relay.example","port":22,"host_keys":["AAAAC3NzaC1lZDI1NTE5AAAAIIqI4910CfGV/VLbLTy6XXLKZwm/HZQSG/N0iAG0D29c","AAAAC3NzaC1lZDI1NTE5AAAAIIE5dw6ofRdfVqNUZsNMfszLjYqRtO43ol32D1uPybOU"]},"grants":[{"grant_id":"66666666-6666-4666-8666-666666666666","kind":"github","github_id":583231,"github_login":"octocat","key_fingerprints":["SHA256:LA4QoSmstGCy/UHfdU3jKjnPz56pQzud9OmslMh3g8w"]},{"grant_id":"77777777-7777-4777-8777-777777777777","kind":"keys","key_fingerprints":["SHA256:zbv/nU7iZdO0fB0DalMI70dP6/yFD8sctXvvW4+OokY","SHA256:vxu9sT7+WkqIPG3kOwohja2DmYBjKw903FLEcS+Xb6o"]}],"relay_manifest_sequence":1793361600000},
+
+  "error_limit_exceeded": {"status":429,"body":{"code":"limit_exceeded","limit":"destinations_per_account","maximum":1000}},
+  "error_destination_taken": {"status":409,"body":{"code":"destination_taken"}},
+  "error_account_suspended_start": {"status":403,"body":{"code":"account_suspended"}},
+  "error_account_suspended_login_poll": {"status":403,"body":{"code":"account_suspended"}},
+  "error_grant_user_not_found": {"status":400,"body":{"code":"grant_user_not_found","github_user":"no-such-user"}},
+  "error_grant_has_no_keys": {"status":400,"body":{"code":"grant_has_no_keys","github_user":"keyless"}},
+  "error_github_unavailable": {"status":503,"body":{"code":"github_unavailable"}}
+}

@@ -2,8 +2,11 @@ package command
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 	"testing"
@@ -12,6 +15,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/owenthereal/upterm/host/api"
 	"github.com/owenthereal/upterm/host/sessiondir"
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/require"
 )
 
@@ -616,5 +620,333 @@ func TestShortenCutsBetweenCharactersAndNeverPastTheLimit(t *testing.T) {
 		got := shorten(tc.cell, tc.limit)
 		require.Equal(t, tc.want, got, "%q to %d", tc.cell, tc.limit)
 		require.LessOrEqual(t, ansi.StringWidth(got), tc.limit, "%q to %d", tc.cell, tc.limit)
+	}
+}
+
+func otherSessions() []RemoteSession {
+	return []RemoteSession{
+		{Name: "zeta", Status: "ready", Address: "octo+zeta", Command: "sh", Relay: "relay.example:2222", Computer: "desktop", Authority: "Example", Service: "https://cloud.example", Account: "octo", Login: "desktop-login", SessionID: "z"},
+		{Name: "alpha", Status: "starting", Address: "octo+alpha", Command: "bash", Relay: "relay.example", Computer: "laptop", Authority: "Example", Service: "https://cloud.example", Account: "octo", Login: "laptop-login", SessionID: "a"},
+	}
+}
+
+func remoteExtension(sessions []RemoteSession) *Extension {
+	return &Extension{Name: "test", RemoteSessions: func(context.Context, io.Writer) ([]RemoteSession, error) { return sessions, nil }}
+}
+
+func TestListWithoutAllIsUnchanged(t *testing.T) {
+	setupSessionRoots(t)
+	buildReady(t, "answering")
+	buildStarting(t, "starting")
+	ext := &Extension{Name: "test", RemoteSessions: func(context.Context, io.Writer) ([]RemoteSession, error) {
+		t.Fatal("ordinary list called RemoteSessions")
+		return nil, nil
+	}}
+	for _, args := range [][]string{{"session", "list"}, {"session", "list", "-o", "json"}} {
+		want, wantErr, wantCode := runCLI(t, args...)
+		got, stderr, code := runCLIWith(t, ext, args...)
+		require.Equal(t, wantCode, code, stderr)
+		require.Equal(t, wantErr, stderr)
+		require.Equal(t, want, got)
+		if len(args) > 2 {
+			requireGoldenWith(t, "list", got, map[string]any{"sshConfig": "Host answering\n  HostName 127.0.0.1\n  User \"sid-1:MTI3LjAuMC4xOjIyMjI=\"\n  Port 2222"}, map[string]any{})
+		}
+	}
+}
+
+func TestListAllAddsTheOtherComputers(t *testing.T) {
+	setupSessionRoots(t)
+	buildReady(t, "answering")
+	buildStarting(t, "starting")
+	out, stderr, code := runCLIWith(t, remoteExtension(otherSessions()), "session", "list", "-a")
+	require.Equal(t, 0, code, stderr)
+	require.Empty(t, stderr)
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	require.Len(t, lines, 5)
+	require.Regexp(t, `RELAY  +COMPUTER$`, lines[0])
+	require.True(t, strings.HasSuffix(lines[1], "this one"), out)
+	require.True(t, strings.HasSuffix(lines[2], "this one"), out)
+	require.Equal(t, []string{"alpha", "starting", "octo+alpha", "bash", "relay.example", "laptop"}, strings.Fields(lines[3]))
+	require.Equal(t, []string{"zeta", "ready", "octo+zeta", "sh", "relay.example:2222", "desktop"}, strings.Fields(lines[4]))
+	require.NotContains(t, lines[3]+lines[4], "*")
+}
+
+func TestListAllLeavesOutWhatRunsHere(t *testing.T) {
+	for _, status := range []string{sessiondir.StatusReady, sessiondir.StatusDisconnected} {
+		t.Run(status, func(t *testing.T) {
+			setupSessionRoots(t)
+			d := testDelegation("Example", "relay.example:22")
+			d.Service, d.Account, d.ExternalSessionID = "https://cloud.example", "octo", "x"
+			heldDelegated(t, "work", d, status, nil)
+			same := RemoteSession{Name: "different", Address: "octo+different", Service: d.Service, Account: d.Account, SessionID: "x", Computer: "hidden"}
+			successor := same
+			successor.Name, successor.Address, successor.SessionID, successor.Computer = "work", d.GuestAddress, "y", "successor"
+			otherService := same
+			otherService.Service, otherService.Computer = "https://other.example", "other-service"
+			otherAccount := same
+			otherAccount.Account, otherAccount.Computer = "other", "other-account"
+			for _, args := range [][]string{{"session", "list", "--all"}, {"session", "list", "--all", "-o", "json"}} {
+				out, stderr, code := runCLIWith(t, remoteExtension([]RemoteSession{same, successor, otherService, otherAccount}), args...)
+				require.Equal(t, 0, code, stderr)
+				require.NotContains(t, out, "hidden")
+				require.Contains(t, out, "successor")
+				require.Contains(t, out, "other-service")
+				require.Contains(t, out, "other-account")
+				if len(args) > 3 {
+					var rows []map[string]any
+					require.NoError(t, json.Unmarshal([]byte(out), &rows))
+					require.Len(t, rows, 4)
+				} else {
+					require.Len(t, strings.Split(strings.TrimSuffix(out, "\n"), "\n"), 5)
+				}
+			}
+		})
+	}
+}
+
+func TestListAllSaysWhyTheOthersAreMissing(t *testing.T) {
+	setupSessionRoots(t)
+	buildReady(t, "answering")
+	buildStarting(t, "starting")
+	ext := &Extension{Name: "test", RemoteSessions: func(context.Context, io.Writer) ([]RemoteSession, error) { return nil, errors.New("E") }}
+	for _, format := range [][]string{nil, {"-o", "json"}} {
+		args := append([]string{"session", "list"}, format...)
+		local, _, _ := runCLI(t, args...)
+		out, stderr, code := runCLIWith(t, ext, append(args, "--all")...)
+		require.Equal(t, 1, code)
+		require.Equal(t, "upterm: E\n", stderr)
+		if len(format) > 0 {
+			require.Equal(t, local, out)
+		} else {
+			require.Contains(t, out, "answering")
+			require.Contains(t, out, "starting")
+			require.Equal(t, 3, strings.Count(out, "\n"))
+		}
+	}
+}
+
+func TestRemoteNamesDoNotReachStopOrAttach(t *testing.T) {
+	setupSessionRoots(t)
+	ext := &Extension{Name: "test", RemoteSessions: func(context.Context, io.Writer) ([]RemoteSession, error) {
+		t.Fatal("stop or attach called RemoteSessions")
+		return []RemoteSession{{Name: "work"}}, nil
+	}}
+	d := heldReady(t, "work")
+	stubStopOn(t, d, func(launch string) {
+		require.Equal(t, d.LaunchID(), launch)
+		go func() {
+			_ = d.Update(func(r *sessiondir.Record) { r.Status = sessiondir.StatusEnding; r.Reason = sessiondir.ReasonStopped })
+			releaseOnce(d)
+		}()
+	})
+	out, stderr, code := runCLIWith(t, ext, "session", "stop", "work")
+	require.Equal(t, 0, code, stderr)
+	require.Equal(t, "session work stopped\n", out)
+	// A fresh state root has no local record, even though the service knows work.
+	setupSessionRoots(t)
+	for _, tc := range []struct {
+		args []string
+		code int
+	}{{[]string{"session", "stop", "work"}, 4}, {[]string{"attach", "work"}, 255}} {
+		out, stderr, code = runCLIWith(t, ext, tc.args...)
+		require.Equal(t, tc.code, code, stderr)
+		require.Empty(t, out)
+		require.Equal(t, "upterm: no session named \"work\"\n", stderr)
+	}
+}
+
+func TestListHasNoAllWithoutTheHook(t *testing.T) {
+	setupSessionRoots(t)
+	for _, ext := range []*Extension{nil, {Name: "test"}} {
+		out, stderr, code := runCLIWith(t, ext, "session", "list", "--all")
+		require.Equal(t, 1, code)
+		require.Empty(t, out)
+		require.Equal(t, "upterm: unknown flag: --all\n", stderr)
+	}
+}
+
+func TestSessionListFlagsNeedAll(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		args        []string
+		env, config string
+		code        int
+		calls       int
+		value       string
+	}{
+		{name: "command line needs all", args: []string{"--where", "x"}, code: 1},
+		{name: "command line with all", args: []string{"--all", "--where", "x"}, calls: 1, value: "x"},
+		{name: "environment unused", env: "x"},
+		{name: "config unused", config: "extensions:\n  test:\n    where: x\n"},
+		{name: "environment with all", env: "x", args: []string{"--all"}, calls: 1, value: "x"},
+		{name: "config with all", config: "extensions:\n  test:\n    where: x\n", args: []string{"--all"}, calls: 1, value: "x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupSessionRoots(t)
+			withConfig(t, tc.config)
+			t.Setenv("UPTERM_WHERE", tc.env)
+			fs := pflag.NewFlagSet("list", pflag.ContinueOnError)
+			where := fs.String("where", "", "Service to ask")
+			calls := 0
+			ext := &Extension{Name: "test", SessionListFlags: []*pflag.Flag{fs.Lookup("where")}, RemoteSessions: func(context.Context, io.Writer) ([]RemoteSession, error) {
+				calls++
+				require.Equal(t, tc.value, *where)
+				return nil, nil
+			}}
+			out, stderr, code := runCLIWith(t, ext, append([]string{"session", "list"}, tc.args...)...)
+			require.Equal(t, tc.code, code, stderr)
+			require.Equal(t, tc.calls, calls)
+			require.Empty(t, out)
+			if tc.code != 0 {
+				require.Equal(t, "upterm: --where applies only with --all\n", stderr)
+			} else {
+				require.Equal(t, "upterm: no sessions are running\n", stderr)
+			}
+		})
+	}
+}
+
+func TestListAllIsCommandLineOnly(t *testing.T) {
+	for _, config := range []string{"", "all: true\n"} {
+		setupSessionRoots(t)
+		withConfig(t, config)
+		t.Setenv("UPTERM_ALL", "true")
+		ext := &Extension{Name: "test", RemoteSessions: func(context.Context, io.Writer) ([]RemoteSession, error) {
+			t.Fatal("configured all called hook")
+			return nil, nil
+		}}
+		out, stderr, code := runCLIWith(t, ext, "session", "list")
+		require.Equal(t, 0, code, stderr)
+		require.Empty(t, out)
+		require.Equal(t, "upterm: no sessions are running\n", stderr)
+	}
+}
+
+func TestListAllWithNoRows(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		args        []string
+		hookErr     error
+		out, stderr string
+		code        int
+	}{
+		{name: "table", stderr: "upterm: no sessions are running\n"},
+		{name: "json", args: []string{"-o", "json"}, out: "[]\n"},
+		{name: "table error", hookErr: errors.New("E"), stderr: "upterm: E\n", code: 1},
+		{name: "json error", args: []string{"-o", "json"}, hookErr: errors.New("E"), out: "[]\n", stderr: "upterm: E\n", code: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupSessionRoots(t)
+			calls := 0
+			ext := &Extension{Name: "test", RemoteSessions: func(context.Context, io.Writer) ([]RemoteSession, error) { calls++; return nil, tc.hookErr }}
+			out, stderr, code := runCLIWith(t, ext, append([]string{"session", "list", "--all"}, tc.args...)...)
+			require.Equal(t, tc.code, code, stderr)
+			require.Equal(t, 1, calls)
+			require.Equal(t, tc.out, out)
+			require.Equal(t, tc.stderr, stderr)
+		})
+	}
+}
+
+func TestListAllWarningsGoToStderr(t *testing.T) {
+	setupSessionRoots(t)
+	ext := &Extension{Name: "test", RemoteSessions: func(_ context.Context, warnings io.Writer) ([]RemoteSession, error) {
+		_, err := fmt.Fprintln(warnings, "service warning")
+		return otherSessions(), err
+	}}
+	out, stderr, code := runCLIWith(t, ext, "session", "list", "--all", "-o", "json")
+	require.Equal(t, 0, code, stderr)
+	require.Equal(t, "service warning\n", stderr)
+	var rows []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &rows))
+	require.Len(t, rows, 2)
+}
+
+func TestSessionListFlagsBindOnlyWithAll(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		args               []string
+		env, config        string
+		code, calls, value int
+		message            string
+	}{
+		{name: "valid environment unused", env: "23", value: 7},
+		{name: "valid config unused", config: "extensions:\n  test:\n    count: 23\n", value: 7},
+		{name: "invalid environment unused", env: "bad", value: 7},
+		{name: "invalid config unused", config: "extensions:\n  test:\n    count: bad\n", value: 7},
+		{name: "null config unused", config: "extensions:\n  test:\n    count:\n", value: 7},
+		{name: "valid environment with all", env: "23", args: []string{"--all"}, calls: 1, value: 23},
+		{name: "valid config with all", config: "extensions:\n  test:\n    count: 23\n", args: []string{"--all"}, calls: 1, value: 23},
+		{name: "invalid environment with all", env: "bad", args: []string{"--all"}, code: 1, value: 7, message: "count: cannot use value \"bad\" (from UPTERM_COUNT)"},
+		{name: "invalid config with all", config: "extensions:\n  test:\n    count: bad\n", args: []string{"--all"}, code: 1, value: 7, message: "count: cannot use value \"bad\""},
+		{name: "null config with all", config: "extensions:\n  test:\n    count:\n", args: []string{"--all"}, code: 1, value: 7, message: "extensions.test.count: config key has no value"},
+		{name: "unknown key still refused", config: "extensions:\n  test:\n    typo: 23\n", code: 1, value: 7, message: "unknown config key \"extensions.test.typo\""},
+		{name: "invalid shape still refused", config: "extensions:\n  test: bad\n", code: 1, value: 7, message: "extensions: must map each extension's name to its settings"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupSessionRoots(t)
+			withConfig(t, tc.config)
+			t.Setenv("UPTERM_COUNT", tc.env)
+			fs := pflag.NewFlagSet("list", pflag.ContinueOnError)
+			count := fs.Int("count", 7, "Number of sessions")
+			calls := 0
+			ext := &Extension{Name: "test", SessionListFlags: []*pflag.Flag{fs.Lookup("count")}, RemoteSessions: func(context.Context, io.Writer) ([]RemoteSession, error) { calls++; return nil, nil }}
+			out, stderr, code := runCLIWith(t, ext, append([]string{"session", "list"}, tc.args...)...)
+			require.Equal(t, tc.code, code, stderr)
+			require.Equal(t, tc.calls, calls)
+			if tc.code == 0 {
+				require.Equal(t, tc.value, *count)
+			}
+			require.Empty(t, out)
+			if tc.code == 0 {
+				require.Equal(t, "upterm: no sessions are running\n", stderr)
+			} else {
+				require.Contains(t, stderr, tc.message)
+			}
+		})
+	}
+}
+
+func TestSessionListFlagCanAlsoBeAHostFlag(t *testing.T) {
+	setupSessionRoots(t)
+	t.Setenv("UPTERM_COUNT", "23")
+	fs := pflag.NewFlagSet("shared", pflag.ContinueOnError)
+	count := fs.Int("count", 7, "Number of sessions")
+	prepared := false
+	ext := &Extension{Name: "test", HostFlags: []HostFlag{{Flag: fs.Lookup("count")}}, SessionListFlags: []*pflag.Flag{fs.Lookup("count")}, RemoteSessions: func(context.Context, io.Writer) ([]RemoteSession, error) {
+		t.Fatal("host called RemoteSessions")
+		return nil, nil
+	}, Prepare: func(context.Context, HostOptions) (Prepared, error) {
+		prepared = true
+		return Prepared{}, errors.New("prepared")
+	}}
+	out, stderr, code := runCLIWith(t, ext, "host")
+	require.Equal(t, 1, code, stderr)
+	require.Empty(t, out)
+	require.Equal(t, "upterm: prepared\n", stderr)
+	require.True(t, prepared)
+	require.Equal(t, 23, *count)
+}
+
+func TestListAllHookErrorsKeepListStatusAndMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "an extension status", err: ExitCodeError{Code: 4, Err: errors.New("E")}},
+		{name: "an extension report", err: Reported{Err: errors.New("E")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupSessionRoots(t)
+			heldReady(t, "work")
+			ext := &Extension{Name: "test", RemoteSessions: func(context.Context, io.Writer) ([]RemoteSession, error) { return nil, tc.err }}
+			out, stderr, code := runCLIWith(t, ext, "session", "list", "--all", "-o", "json")
+			require.Equal(t, 1, code, stderr)
+			require.Equal(t, "upterm: E\n", stderr)
+			var rows []map[string]any
+			require.NoError(t, json.Unmarshal([]byte(out), &rows))
+			require.Len(t, rows, 1)
+			require.Equal(t, "work", rows[0]["name"])
+		})
 	}
 }
