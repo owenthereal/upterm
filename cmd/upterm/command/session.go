@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
@@ -39,6 +40,10 @@ var (
 	// reach it.
 	flagListOutput string
 )
+
+// annotationSessionList marks an extension flag whose configured value is
+// used only by session list --all.
+const annotationSessionList = "upterm/session-list"
 
 // sessionQueryTimeout bounds every wait a read-only session command makes on
 // something another process owns: a registry lock, or an answer from an admin
@@ -406,14 +411,14 @@ func unixNanoUTC(n int64) time.Time {
 const nameOrIDHelp = `NAME|ID is the session's name (the one 'upterm host' printed, or --name
 gave it) or its session ID; 'upterm session list' shows both.`
 
-func sessionCmd() *cobra.Command {
+func sessionCmd(ext *Extension) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "session",
 		Aliases: []string{"se"},
 		Short:   "Display and manage terminal sessions",
 	}
 	cmd.AddCommand(current())
-	cmd.AddCommand(list())
+	cmd.AddCommand(list(ext))
 	cmd.AddCommand(show())
 	cmd.AddCommand(stop())
 	cmd.AddCommand(setCmd())
@@ -423,7 +428,7 @@ func sessionCmd() *cobra.Command {
 	return cmd
 }
 
-func list() *cobra.Command {
+func list(ext *Extension) *cobra.Command {
 	stateDir := utils.UptermStateDir()
 	cmd := &cobra.Command{
 		Use:     "list",
@@ -449,7 +454,7 @@ of the list.`, sessiondir.ResultsRoot(stateDir), retentionText(sessiondir.Record
   # As JSON, for a script:
   upterm session list -o json`,
 		Args: cobra.ExactArgs(0),
-		RunE: listRunE,
+		RunE: func(c *cobra.Command, args []string) error { return listRunE(c, args, ext) },
 	}
 
 	// Only the command line sets it: an output key or UPTERM_OUTPUT is meant
@@ -463,6 +468,28 @@ of the list.`, sessiondir.ResultsRoot(stateDir), retentionText(sessiondir.Record
 	// the guest addresses they hide everywhere else.
 	cmd.Flags().BoolVar(&flagHideClientIP, "hide-client-ip", false, hideClientIPHelp)
 
+	if ext != nil && ext.RemoteSessions != nil {
+		cmd.Flags().BoolP("all", "a", false, "Include sessions on other computers (command line only)")
+		_ = cmd.Flags().SetAnnotation("all", annotationCLIOnly, []string{"true"})
+		for _, f := range ext.SessionListFlags {
+			if f == nil {
+				panic("upterm: an extension's session list flag has no Flag")
+			}
+			if cmd.Flags().Lookup(f.Name) != nil || f.Name == "help" || f.Name == "debug" {
+				panic(fmt.Sprintf("upterm: an extension's session list flag --%s is a name upterm session list already uses", f.Name))
+			}
+			if f.Shorthand != "" && (cmd.Flags().ShorthandLookup(f.Shorthand) != nil || f.Shorthand == "h") {
+				panic(fmt.Sprintf("upterm: an extension's session list flag -%s is a shorthand upterm session list already uses", f.Shorthand))
+			}
+			// The same flag may also be a HostFlag. Keep this marker local to
+			// the listing while sharing its Value for the hook to read.
+			listFlag := *f
+			listFlag.Annotations = maps.Clone(f.Annotations)
+			cmd.Flags().AddFlag(&listFlag)
+			_ = cmd.Flags().SetAnnotation(f.Name, annotationExtension, []string{ext.Name})
+			_ = cmd.Flags().SetAnnotation(f.Name, annotationSessionList, []string{"true"})
+		}
+	}
 	return cmd
 }
 
@@ -1193,28 +1220,51 @@ func tidySessions(ctx context.Context) {
 	pruneRecords(ctx)
 }
 
-func listRunE(c *cobra.Command, args []string) error {
+func listRunE(c *cobra.Command, args []string, ext *Extension) error {
 	// Checked before anything is read, so a format that cannot be answered
 	// fails the same whether or not a session is running.
 	if flagListOutput != "" && flagListOutput != "json" {
 		return fmt.Errorf("invalid output format %q: must be 'json'", flagListOutput)
 	}
 
+	all, _ := c.Flags().GetBool("all")
+	if ext != nil && ext.RemoteSessions != nil && !all {
+		for _, f := range ext.SessionListFlags {
+			if commandLineFlags[f.Name] {
+				return fmt.Errorf("--%s applies only with --all", f.Name)
+			}
+		}
+	}
 	tidySessions(c.Context())
+
+	var remote []RemoteSession
+	var remoteErr error
+	if all {
+		remote, remoteErr = listRemoteSessions(c.Context(), ext, c.ErrOrStderr())
+	}
 
 	if flagListOutput == "json" {
 		infos, err := listInfos(c.Context(), utils.UptermRuntimeDir(), utils.UptermStateDir())
 		if err != nil {
 			return err
 		}
-		return writeSessionsJSON(os.Stdout, infos)
+		for _, session := range remote {
+			infos = append(infos, remoteSessionInfo(session))
+		}
+		if err := writeSessionsJSON(os.Stdout, infos); err != nil {
+			return err
+		}
+		return remoteErr
 	}
 
 	sessions, err := listSessions(c.Context(), utils.UptermRuntimeDir(), utils.UptermStateDir())
 	if err != nil {
 		return err
 	}
-	if len(sessions) == 0 {
+	if len(sessions) == 0 && len(remote) == 0 {
+		if remoteErr != nil {
+			return remoteErr
+		}
 		// On stderr, so a script that reads the table gets nothing rather than
 		// a sentence to skip.
 		_, _ = fmt.Fprintln(os.Stderr, "upterm: no sessions are running")
@@ -1226,8 +1276,21 @@ func listRunE(c *cobra.Command, args []string) error {
 	if tui.IsTTY() {
 		width = tui.TermWidth()
 	}
-	writeSessionTable(os.Stdout, sessionRows(sessions), width)
-	return nil
+	rows := sessionRows(sessions)
+	if all {
+		for i := range rows {
+			rows[i].Computer = "this one"
+		}
+		for _, s := range remote {
+			rows = append(rows, sessionRow{Name: s.Name, Status: s.Status, SessionID: s.Address, Command: s.Command, Relay: s.Relay, Computer: s.Computer})
+		}
+	}
+	if all {
+		writeSessionTableColumns(os.Stdout, rows, width, true)
+	} else {
+		writeSessionTable(os.Stdout, rows, width)
+	}
+	return remoteErr
 }
 
 // sessionInfo is the single shape `session info -o json` returns, live or not.
@@ -1267,7 +1330,9 @@ type sessionInfo struct {
 	// Host is the relay the session was started against, as the daemon
 	// reports it (`session current` prints the same value under the same
 	// key). Absent unless the daemon answered for this launch.
-	Host        string `json:"host,omitempty"`
+	Host string `json:"host,omitempty"`
+	// Computer identifies an entry from the extension on another computer.
+	Computer    string `json:"computer,omitempty"`
 	ClientCount int    `json:"clientCount"`
 	// GuestCount counts currently connected guests, including forwarding but
 	// excluding the session's own terminals. Scripts asking whether a terminal

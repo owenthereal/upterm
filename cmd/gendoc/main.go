@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 
+	"github.com/owenthereal/upterm/cloud/cli"
 	"github.com/owenthereal/upterm/cmd/upterm/command"
 	"github.com/owenthereal/upterm/internal/logging"
 	"github.com/owenthereal/upterm/internal/version"
@@ -53,7 +54,7 @@ func main() {
 // which cobra writes for every command, names their commands, as their
 // --help does: upterm session [command].
 func docRoot() *cobra.Command {
-	root := command.Root()
+	root := command.RootWith(cli.Extension())
 	var walk func(c *cobra.Command)
 	walk = func(c *cobra.Command) {
 		if c.HasSubCommands() {

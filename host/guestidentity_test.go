@@ -197,3 +197,30 @@ func TestADialNobodyListensOnIsNoAgent(t *testing.T) {
 	}
 	require.False(t, nobodyListens(dialErr(syscall.EACCES)))
 }
+
+func TestIdentityPublicKey(t *testing.T) {
+	plain := newKeyFile(t)
+	encrypted := newEncryptedKeyFile(t, "fixture passphrase")
+	public := writeFile(t, "id.pub", string(ssh.MarshalAuthorizedKey(plain.signer.PublicKey())))
+	sibling := newKeyFile(t)
+	require.NoError(t, os.WriteFile(sibling.path+".pub", ssh.MarshalAuthorizedKey(plain.signer.PublicKey()), 0600))
+	for _, tc := range []struct {
+		name, path string
+		want       ssh.PublicKey
+	}{
+		{"public file", public, plain.signer.PublicKey()},
+		{"private with public sibling", sibling.path, plain.signer.PublicKey()},
+		{"private alone", plain.path, plain.signer.PublicKey()},
+		{"encrypted OpenSSH alone", encrypted.path, encrypted.signer.PublicKey()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := IdentityPublicKey(tc.path)
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			require.Equal(t, tc.want.Marshal(), got.Marshal())
+		})
+	}
+	for _, path := range []string{filepath.Join(t.TempDir(), "missing"), writeFile(t, "invalid", "not a key")} {
+		t.Run(filepath.Base(path), func(t *testing.T) { got, err := IdentityPublicKey(path); require.Error(t, err); require.Nil(t, got) })
+	}
+}

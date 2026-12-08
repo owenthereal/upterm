@@ -397,3 +397,20 @@ const wsaeconnrefused = syscall.Errno(10061)
 func nobodyListens(err error) bool {
 	return errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, wsaeconnrefused)
 }
+
+// IdentityPublicKey is the public half of an identity file, read without
+// asking for a passphrase: the file itself when it holds a public key, else
+// the .pub beside it, else the private key's own, as upterm join -i reads it.
+func IdentityPublicKey(file string) (ssh.PublicKey, error) {
+	k, err := readGuestKeyFile(file)
+	if err != nil {
+		return nil, err
+	}
+	if k.pub != nil {
+		return k.pub, nil
+	}
+	if k.err != nil {
+		return nil, k.err
+	}
+	return nil, errNoPassphrasePrompt
+}

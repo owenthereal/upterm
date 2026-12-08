@@ -97,3 +97,31 @@ func flagGroups(cmd *cobra.Command) []flagGroupUsage {
 	}
 	return groups
 }
+
+// groupExtensionCommands keeps upterm's commands under their usual heading
+// and lists the extension's under its own, with its note just below them.
+func groupExtensionCommands(root *cobra.Command, commands []*cobra.Command, help ExtensionHelp) {
+	const own, extension = "upterm", "extension"
+	root.AddGroup(&cobra.Group{ID: own, Title: "Available Commands:"},
+		&cobra.Group{ID: extension, Title: help.Commands + ":"})
+	for _, c := range root.Commands() {
+		c.GroupID = own
+	}
+	for _, c := range commands {
+		c.GroupID = extension
+	}
+	root.SetHelpCommandGroupID(own)
+	root.SetCompletionCommandGroupID(own)
+	if help.Note != "" {
+		if root.Annotations == nil {
+			root.Annotations = map[string]string{}
+		}
+		root.Annotations["upterm/help-note"] = help.Note
+		const group = `{{.Title}}{{range $cmds}}{{if (and (eq .GroupID $group.ID) (or .IsAvailableCommand (eq .Name "help")))}}
+  {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}`
+		root.SetUsageTemplate(strings.Replace(root.UsageTemplate(), group,
+			group+`{{if eq $group.ID "extension"}}{{with index $.Annotations "upterm/help-note"}}
+
+{{.}}{{end}}{{end}}`, 1))
+	}
+}

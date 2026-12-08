@@ -257,6 +257,16 @@ reports the command's status.`,
 		},
 	}
 
+	if ext != nil {
+		if ext.Help.HostExample != "" {
+			cmd.Example += "\n\n" + ext.Help.HostExample
+		}
+		if ext.Help.HostLong != "" {
+			cmd.Long = strings.Replace(cmd.Long, "\n\nExit status:",
+				"\n\n"+ext.Help.HostLong+"\n\nExit status:", 1)
+		}
+	}
+
 	cmd.PersistentFlags().StringVarP(&flagServer, "server", "", "ssh://uptermd.upterm.dev:22", "Relay to host the session on: ssh://HOST[:PORT], ws://HOST[:PORT] or wss://HOST[:PORT]. Without a port, ssh uses 22, ws 80 and wss 443.")
 	cmd.PersistentFlags().StringVarP(&flagForceCommand, "force-command", "f", "", "Run this host-chosen command for guest shell and exec requests, with a private PTY when requested and pipes otherwise. --no-exec and --read-only still deny explicit exec. Mutually exclusive with --login-command.")
 	cmd.PersistentFlags().StringVar(&flagLoginCommand, "login-command", "", "Run this host-chosen command for guest shell requests, without exec approval. Mutually exclusive with --force-command; explicit guest exec still needs approval.")
@@ -327,7 +337,11 @@ reports the command's status.`,
 		relay      = "Relay"
 		other      = "Other flags"
 	)
-	groupFlags(cmd, whoCanJoin, guestsDo, background, relay, other)
+	headings := []string{whoCanJoin, guestsDo, background, relay}
+	if ext != nil && ext.Help.HostFlags != "" {
+		headings = append(headings, ext.Help.HostFlags)
+	}
+	groupFlags(cmd, append(headings, other)...)
 	flags := cmd.PersistentFlags()
 	flagGroup(flags, whoCanJoin, "authorized-keys", "authorized-user")
 	flagGroup(flags, guestsDo, "allow-exec", "allow-sftp", "allow-forwarding", "full-access",
@@ -344,6 +358,11 @@ reports the command's status.`,
 	}
 
 	addHostFlags(cmd, ext)
+	if ext != nil && ext.Help.HostFlags != "" {
+		for _, hf := range ext.HostFlags {
+			flagGroup(flags, ext.Help.HostFlags, hf.Flag.Name)
+		}
+	}
 
 	return cmd
 }
@@ -719,16 +738,25 @@ func hostPreRunE(ext *Extension) func(*cobra.Command, []string) error {
 		if ext == nil || ext.Prepare == nil {
 			return validateHostFlags(c, false)
 		}
-		opts, err := buildHostOptions(c)
-		if err != nil {
-			return err
-		}
+		opts, buildErr := buildHostOptions(c)
 		p, err := ext.Prepare(c.Context(), opts)
 		if err != nil {
 			return verbatimError{text: safeText(err.Error())}
 		}
 		if p.Delegated && ext.Broker == nil {
 			return errNoBroker
+		}
+		var problems hostOptionProblems
+		if p.Delegated && errors.As(buildErr, &problems) {
+			var errs error
+			for _, problem := range problems {
+				if commandLineFlags[problem.flag] {
+					errs = multierror.Append(errs, problem.err)
+				}
+			}
+			if errs != nil {
+				return errs
+			}
 		}
 		if opts.NameGiven && p.NormalizeName != nil {
 			name, err := p.NormalizeName(flagName)
@@ -747,9 +775,30 @@ func hostPreRunE(ext *Extension) func(*cobra.Command, []string) error {
 	}
 }
 
+// hostOptionProblem is a setting Prepare can still decide not to use. An
+// ordinary run reports it where it always has; a delegated run reports it
+// only when the command line gave it.
+type hostOptionProblem struct {
+	flag string
+	err  error
+}
+
+type hostOptionProblems []hostOptionProblem
+
+func (problems hostOptionProblems) Error() string {
+	var errs *multierror.Error
+	for _, problem := range problems {
+		errs = multierror.Append(errs, problem.err)
+	}
+	return errs.Error()
+}
+
 // buildHostOptions is this run of upterm host, c, as an extension's Prepare
 // is told it: each flag's value and where it came from, the authorized_keys
 // file read, and the users the user flags name, parsed but not looked up.
+// An unreadable or unparseable setting stays in Flags but is left out of
+// AuthorizedKeys and UserRefs, so an ignored setting isn't read again when
+// the session process decodes its handoff.
 func buildHostOptions(c *cobra.Command) (HostOptions, error) {
 	opts := HostOptions{
 		Name: flagName,
@@ -774,26 +823,27 @@ func buildHostOptions(c *cobra.Command) (HostOptions, error) {
 		}
 		opts.Flags[f.Name] = fv
 	})
+	var problems hostOptionProblems
 	if flagAuthorizedKeys != "" {
 		file, err := readAuthorizedKeyFile(flagAuthorizedKeys)
 		if err != nil {
-			return HostOptions{}, err
+			problems = append(problems, hostOptionProblem{flag: "authorized-keys", err: err})
+		} else {
+			opts.AuthorizedKeys = []AuthorizedKeyFile{file}
 		}
-		opts.AuthorizedKeys = []AuthorizedKeyFile{file}
 	}
-	var errs error
 	for _, flag := range userSpecs() {
 		for _, s := range flag.specs {
 			ref, err := host.ParseUserRef(s)
 			if err != nil {
-				errs = multierror.Append(errs, err)
+				problems = append(problems, hostOptionProblem{flag: flag.flag, err: err})
 				continue
 			}
 			opts.UserRefs = append(opts.UserRefs, UserRef{Flag: "--" + flag.flag, Ref: ref})
 		}
 	}
-	if errs != nil {
-		return HostOptions{}, errs
+	if len(problems) > 0 {
+		return opts, problems
 	}
 	return opts, nil
 }
@@ -928,7 +978,8 @@ func parseHostOptions(args []string) (hostOptions, error) {
 }
 
 // parseHostOptionsFor is parseHostOptions for a run that is delegated or
-// not. A delegated run dials no proxy, so --proxy isn't read for one.
+// not. A delegated run dials no proxy and enforces no guest keys, so neither
+// --proxy nor the user references are read for one.
 func parseHostOptionsFor(args []string, delegated bool) (hostOptions, error) {
 	opts := hostOptions{delegated: delegated}
 	var err error
@@ -959,8 +1010,10 @@ func parseHostOptionsFor(args []string, delegated bool) (hostOptions, error) {
 	if opts.forceCommand, err = parseForceCommand(flagForceCommand); err != nil {
 		return opts, err
 	}
-	if opts.refs, err = collectUserRefs(); err != nil {
-		return opts, err
+	if !delegated {
+		if opts.refs, err = collectUserRefs(); err != nil {
+			return opts, err
+		}
 	}
 	if flagPtySize != "" {
 		if opts.ptySize, err = termsize.Parse(flagPtySize); err != nil {
@@ -1125,8 +1178,18 @@ func runHostParent(c *cobra.Command, logger *slog.Logger, opts hostOptions, run 
 		settings = hostSettingsFromFlags()
 		settings.Proxy = ""
 	}
+	explicit := flagName
 	if run != nil {
 		normalize = run.prepared.NormalizeName
+		if explicit == "" && run.prepared.DefaultName != "" {
+			explicit = run.prepared.DefaultName
+			if err := validateSessionNameFlag(explicit); err != nil {
+				return err
+			}
+		}
+		for _, notice := range run.prepared.Notices {
+			_, _ = fmt.Fprintln(os.Stderr, "upterm: "+safeText(notice))
+		}
 	}
 	display := displaySession
 	if flagDetach && flagHostOutput == "json" && flagAccept {
@@ -1149,7 +1212,7 @@ func runHostParent(c *cobra.Command, logger *slog.Logger, opts hostOptions, run 
 		hint = hostKeyHint(classifyTerminal(os.Stdin, os.Stdout, tty.Owned, opts.term), opts.escape, os.Getenv("SSH_TTY") != "")
 	}
 	warning := logWarningFor(c.Context())
-	err := runWithNormalizedNames(logger, flagName, func() string { return drawName(opts.command) }, normalize, func(name string) error {
+	err := runWithNormalizedNames(logger, explicit, func() string { return drawName(opts.command) }, normalize, func(name string) error {
 		var handoff string
 		if run.delegated() {
 			var err error

@@ -10,6 +10,7 @@ import (
 	"github.com/google/shlex"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -306,4 +307,108 @@ func TestHostExamples(t *testing.T) {
 		require.NoError(t, validateShareRequiredFlags(cmd, cmd.Flags().Args()), line)
 	}
 	require.Greater(t, n, 10, "the examples were found")
+}
+
+// demoExtension adds commands and a flag whose help can be set apart.
+func demoExtension(help ExtensionHelp) *Extension {
+	fs := pflag.NewFlagSet("demo", pflag.ContinueOnError)
+	fs.String("gamma", "", "A demo setting.")
+	return &Extension{
+		Name: "demo",
+		Commands: func() []*cobra.Command {
+			return []*cobra.Command{
+				{Use: "alpha", Short: "Alpha command.", Run: func(*cobra.Command, []string) {}},
+				{Use: "beta", Short: "Beta command.", Run: func(*cobra.Command, []string) {}},
+			}
+		},
+		HostFlags: []HostFlag{{Flag: fs.Lookup("gamma")}},
+		Help:      help,
+	}
+}
+
+func demoHelp() ExtensionHelp {
+	return ExtensionHelp{
+		Commands: "Demo (optional)", Note: "Hosting needs no demo.", HostFlags: "Demo",
+		HostExample: "  # Demo:\n  upterm host --gamma x", HostLong: "Demo paragraph.",
+	}
+}
+
+func TestExtensionCommandsHaveTheirOwnHeading(t *testing.T) {
+	setupSessionRoots(t)
+	withConfig(t, "")
+	stdout, stderr, code := runCLIWith(t, demoExtension(demoHelp()), "--help")
+	require.Zero(t, code, stderr)
+	before, after, ok := strings.Cut(stdout, "\n\nDemo (optional):\n")
+	assert.True(t, ok, stdout)
+	_, own, ok := strings.Cut(before, "\n\nAvailable Commands:\n")
+	assert.True(t, ok, stdout)
+	commandLine := regexp.MustCompile(`(?m)^  ([a-z-]+) +[^\n]+$`)
+	var names []string
+	for _, m := range commandLine.FindAllStringSubmatch(own, -1) {
+		names = append(names, m[1])
+	}
+	assert.Equal(t, []string{"attach", "completion", "config", "help", "host", "join", "proxy", "session", "upgrade", "version"}, names)
+	commands, note, ok := strings.Cut(after, "\n\nHosting needs no demo.")
+	assert.True(t, ok, stdout)
+	assert.Regexp(t, `^  alpha +Alpha command\.\n  beta +Beta command\.$`, commands)
+	assert.True(t, strings.HasPrefix(note, "\n\nFlags:\n"), stdout)
+	assert.Equal(t, 1, strings.Count(stdout, "Hosting needs no demo."), stdout)
+	assert.NotContains(t, stdout, "Additional Commands:")
+}
+
+func TestExtensionHostFlagsHaveTheirOwnHeading(t *testing.T) {
+	setupSessionRoots(t)
+	withConfig(t, "")
+	stdout, stderr, code := runCLIWith(t, demoExtension(demoHelp()), "host", "--help")
+	require.Zero(t, code, stderr)
+	_, flags, ok := strings.Cut(stdout, "\n\nDemo:\n")
+	assert.True(t, ok, stdout)
+	flags, _, _ = strings.Cut(flags, "\n\n")
+	assert.Regexp(t, `^      --gamma string +A demo setting\.$`, flags)
+	_, other, ok := strings.Cut(stdout, "\n\nOther flags:\n")
+	assert.True(t, ok, stdout)
+	other, _, _ = strings.Cut(other, "\n\n")
+	assert.NotContains(t, other, "--gamma")
+	assert.Equal(t, 1, strings.Count(stdout, "--gamma string"), stdout)
+	_, examples, ok := strings.Cut(stdout, "\nExamples:\n")
+	assert.True(t, ok, stdout)
+	examples, _, _ = strings.Cut(examples, "\n\nWho can join:")
+	assert.True(t, strings.HasSuffix(examples, "\n\n  # Demo:\n  upterm host --gamma x"), examples)
+	assert.Contains(t, stdout, "Demo paragraph.\n\nExit status:")
+	cmd, _, err := RootWith(demoExtension(demoHelp())).Find([]string{"host"})
+	require.NoError(t, err)
+	assert.True(t, strings.HasSuffix(cmd.Example, demoHelp().HostExample))
+	assert.True(t, strings.HasSuffix(oneSpaced(cmd.Long), oneSpaced(exitStatuses["upterm host"])))
+}
+
+func TestHelpIsUnchangedWithoutExtensionHelp(t *testing.T) {
+	setupSessionRoots(t)
+	withConfig(t, "")
+	for _, args := range [][]string{{"--help"}, {"host", "--help"}} {
+		stdout, stderr, code := runCLIWith(t, demoExtension(ExtensionHelp{}), args...)
+		require.Zero(t, code, stderr)
+		assert.NotContains(t, stdout, "Demo (optional):")
+		assert.NotContains(t, stdout, "Demo:")
+		assert.NotContains(t, stdout, "Hosting needs no demo.")
+		assert.NotContains(t, stdout, "Demo paragraph.")
+		assert.NotContains(t, stdout, "Additional Commands:")
+		var added *regexp.Regexp
+		if len(args) == 1 {
+			_, commands, ok := strings.Cut(stdout, "\n\nAvailable Commands:\n")
+			require.True(t, ok, stdout)
+			commands, _, _ = strings.Cut(commands, "\n\n")
+			assert.Regexp(t, `(?m)^  alpha +Alpha command\.$`, commands)
+			assert.Regexp(t, `(?m)^  beta +Beta command\.$`, commands)
+			added = regexp.MustCompile(`(?m)^  (?:alpha|beta) +[^\n]+\n`)
+		} else {
+			_, flags, ok := strings.Cut(stdout, "\n\nOther flags:\n")
+			require.True(t, ok, stdout)
+			flags, _, _ = strings.Cut(flags, "\n\n")
+			assert.Contains(t, flags, "--gamma string")
+			added = regexp.MustCompile(`(?m)^      --gamma string +A demo setting\.\n`)
+		}
+		baseline, baselineErr, baselineCode := runCLI(t, args...)
+		require.Zero(t, baselineCode, baselineErr)
+		assert.Equal(t, baseline, added.ReplaceAllString(stdout, ""))
+	}
 }

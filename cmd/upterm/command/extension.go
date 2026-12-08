@@ -24,13 +24,44 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// ExtensionHelp sets an extension's commands and flags apart in help.
+// The zero value leaves help as it is.
+type ExtensionHelp struct {
+	// Commands heads the extension's commands in upterm's help, in place of
+	// listing them among upterm's own.
+	Commands string
+	// Note is one line printed once, under those commands.
+	Note string
+	// HostFlags heads the extension's flags in upterm host's help.
+	HostFlags string
+	// HostExample is added to upterm host's examples, and HostLong, a
+	// paragraph, to the end of its long help before the exit statuses.
+	HostExample, HostLong string
+}
+
+// RemoteSession is a session of this user's that an extension knows of and
+// that may be running on another computer, as upterm session list --all
+// shows it.
+type RemoteSession struct {
+	Name     string // what the user called it
+	Status   string // "starting" or "ready"
+	Address  string // what a guest's ssh names, such as octo+work
+	Command  string
+	Relay    string // host, or host:port when the port is not 22
+	Computer string // the label of the login that started it
+	// These say whose session it is, and tell it from one running here.
+	Authority, Service, Account, Login, SessionID string
+}
+
 // Extension is what a program that embeds upterm adds to upterm's command
-// line: commands of its own, flags on upterm host, and a say in how a run of
-// upterm host is hosted. The zero value adds nothing.
+// line: commands of its own, flags on upterm host and session list, and a say
+// in how a run of upterm host is hosted. The zero value adds nothing.
 type Extension struct {
 	// Name names the extension's entry in config.yaml's extensions mapping,
 	// which holds its flags' settings: [a-z][a-z0-9-]{0,31}. It is required.
 	Name string
+	// Help sets apart what the extension adds to help.
+	Help ExtensionHelp
 	// Commands are commands to add to upterm's own.
 	Commands func() []*cobra.Command
 	// HostFlags are flags to add to upterm host.
@@ -47,6 +78,16 @@ type Extension struct {
 	// error ends the run, and is printed as it is, made safe for a terminal,
 	// as is any error the Broker's Place returns.
 	Broker func(context.Context, Handoff) (host.Broker, error)
+	// RemoteSessions, if set, adds --all (-a) to upterm session list. It is
+	// called only for a run with --all, and returns the user's sessions as
+	// the extension's service knows them, the ones running here included.
+	// Warnings it writes go to stderr. Its error is printed after the local
+	// sessions, as it is, and the command exits 1.
+	RemoteSessions func(ctx context.Context, warnings io.Writer) ([]RemoteSession, error)
+	// SessionListFlags are flags added to upterm session list beside --all,
+	// for RemoteSessions to read. One given on the command line without
+	// --all is refused. Their Values use HostFlag's binding convention.
+	SessionListFlags []*pflag.Flag
 	// Upgrade, if set, is what upterm upgrade runs, in place of replacing
 	// this binary with upterm's own release.
 	Upgrade func(*cobra.Command) error
@@ -57,6 +98,8 @@ type Extension struct {
 // which other processes of the same user can read, so a HostFlag must not
 // carry a secret. A value of one of pflag's types reaches that process as it
 // was; one of any other type reaches it as its Set takes its String().
+// A Value whose EmptyEnvIsSet() bool method returns true selects an empty
+// environment value before configuration. Other Values keep normal binding.
 type HostFlag struct {
 	Flag *pflag.Flag
 	// PerRun takes the flag's value from the command line only: a value for
@@ -81,8 +124,15 @@ type Prepared struct {
 	// it ignores --server, --known-hosts, --skip-host-key-check and --proxy.
 	// Refusing what the extension can't honour is Prepare's job.
 	Delegated bool
-	// NormalizeName, if set, is applied to every name the run claims: the
-	// name --name gives, and every one upterm draws. Its result must be a
+	// DefaultName, if set, is the name the run claims when --name gives
+	// none, in place of one upterm draws. It is checked and refused as a
+	// --name is.
+	DefaultName string
+	// Notices are lines upterm prints on stderr, each after "upterm: ", in
+	// the process a person runs upterm host in, before the run starts.
+	Notices []string
+	// NormalizeName, if set, is applied to the name --name gives, and every
+	// one upterm draws, but not to DefaultName. Its result must be a
 	// valid session name, and its error ends the run and is printed as it
 	// is, made safe for a terminal.
 	NormalizeName func(string) (string, error)
@@ -117,6 +167,38 @@ const (
 type FlagValue struct {
 	Value  string // pflag.Value.String()
 	Source FlagSource
+}
+
+// ConfiguredValue is the value the extension named extension has for its
+// setting key apart from the command line: its UPTERM_ variable's when that
+// is set, else config.yaml's entry's, and which of the two gave it. It is
+// SourceDefault with no value when neither does.
+func ConfiguredValue(extension, key string) (FlagValue, error) {
+	v, _ := configViper()
+	path := utils.UptermConfigFilePath()
+	v.SetConfigFile(path)
+	if err := v.ReadInConfig(); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return FlagValue{}, fmt.Errorf("failed to read config file %s: %w", path, err)
+	}
+	entry, err := extensionEntry(v, extension)
+	if err != nil {
+		return FlagValue{}, fmt.Errorf("%s: %w", path, err)
+	}
+	if value, ok := os.LookupEnv(envVarName(key)); ok {
+		return FlagValue{Value: value, Source: SourceEnv}, nil
+	}
+	value, ok := entry[key]
+	if !ok {
+		return FlagValue{Source: SourceDefault}, nil
+	}
+	if value == nil {
+		return FlagValue{}, fmt.Errorf("%s: config key has no value; give it one or remove it", extensionKey(extension, key))
+	}
+	text, err := toScalarString(key, value)
+	if err != nil {
+		return FlagValue{}, err
+	}
+	return FlagValue{Value: text, Source: SourceConfig}, nil
 }
 
 // AuthorizedKeyFile is an --authorized-keys file: its absolute path, the keys
@@ -174,7 +256,7 @@ type HostSettings struct {
 // extensionNameRe is what an extension's Name must be.
 var extensionNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
-// annotationExtension marks a flag as an extension's HostFlag, with the
+// annotationExtension marks a flag as an extension's, with the
 // extension's name as its value.
 const annotationExtension = "upterm/extension"
 
@@ -227,11 +309,13 @@ file: see 'upterm config --help'.`,
 	rootCmd.AddCommand(hostCmdWith(ext))
 	rootCmd.AddCommand(joinCmd())
 	rootCmd.AddCommand(proxyCmd())
-	rootCmd.AddCommand(sessionCmd())
+	rootCmd.AddCommand(sessionCmd(ext))
 	rootCmd.AddCommand(upgradeCmdWith(ext))
 	rootCmd.AddCommand(versionCmd())
+	var extensionCommands []*cobra.Command
 	if ext != nil && ext.Commands != nil {
-		addExtensionCommands(rootCmd, ext.Commands())
+		extensionCommands = ext.Commands()
+		addExtensionCommands(rootCmd, extensionCommands)
 	}
 
 	// cobra's usage template, before the root's is changed below.
@@ -264,6 +348,10 @@ file: see 'upterm config --help'.`,
 	// keeps cobra's own, set above.
 	rootCmd.SetUsageTemplate(strings.Replace(rootCmd.UsageTemplate(),
 		"{{if .Runnable}}", "{{if and .Runnable (not .HasSubCommands)}}", 1))
+
+	if ext != nil && ext.Help.Commands != "" {
+		groupExtensionCommands(rootCmd, extensionCommands, ext.Help)
+	}
 
 	return rootCmd
 }
@@ -340,10 +428,10 @@ func addHostFlags(hostCmd *cobra.Command, ext *Extension) {
 	}
 }
 
-// isExtensionFlag reports whether f is an extension's HostFlag.
+// isExtensionFlag reports whether f is an extension's flag.
 func isExtensionFlag(f *pflag.Flag) bool { return hasAnnotation(f, annotationExtension) }
 
-// extensionNameIn is the name of the extension whose HostFlags the tree cmd
+// extensionNameIn is the name of the extension whose flags the tree cmd
 // is in has, or "" when it has none.
 func extensionNameIn(cmd *cobra.Command) string {
 	var name string

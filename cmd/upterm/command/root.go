@@ -552,6 +552,12 @@ func bindExtensionFlags(cmd *cobra.Command, v *viper.Viper, configPath string, s
 		if bindErr != nil || !isExtensionFlag(flag) {
 			return
 		}
+		if hasAnnotation(flag, annotationSessionList) {
+			all, _ := cmd.Flags().GetBool("all")
+			if !all {
+				return
+			}
+		}
 		val, inConfig := entry[flag.Name]
 		if hasAnnotation(flag, annotationPerRun) {
 			if !flag.Changed {
@@ -564,16 +570,25 @@ func bindExtensionFlags(cmd *cobra.Command, v *viper.Viper, configPath string, s
 			}
 			return
 		}
-		if inConfig || envSupplied(flag.Name) {
+		env, inEnv := os.LookupEnv(envVarName(flag.Name))
+		if inConfig || inEnv {
 			supplied[flag.Name] = true
 		}
 		if flag.Changed {
 			return
 		}
-		switch env := os.Getenv(envVarName(flag.Name)); {
+		// A Value may preserve a selected empty environment value rather than
+		// fall through to lower-priority configuration or its default.
+		if inEnv && env == "" {
+			if value, ok := flag.Value.(interface{ EmptyEnvIsSet() bool }); ok && value.EmptyEnvIsSet() {
+				bindErr = setFlagValue(cmd, flag, env, envVarName(flag.Name))
+				return
+			}
+		}
+		switch {
 		case env != "":
 			bindErr = setFlagValue(cmd, flag, env, envVarName(flag.Name))
-		case envSupplied(flag.Name) && !inConfig:
+		case inEnv && !inConfig:
 			// As for upterm's own: an empty variable is an empty list.
 			if sv, ok := flag.Value.(pflag.SliceValue); ok {
 				if err := sv.Replace(nil); err != nil {

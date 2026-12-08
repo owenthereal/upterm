@@ -3,6 +3,8 @@
 package command
 
 import (
+	"context"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -18,6 +20,11 @@ import (
 // runCLIOnTerminal is runCLI with stdout a terminal cols wide, which is what
 // decides whether the listing fits its cells to a width.
 func runCLIOnTerminal(t *testing.T, cols uint16, args ...string) (stdout string, code int) {
+	t.Helper()
+	return runCLIOnTerminalWith(t, nil, cols, args...)
+}
+
+func runCLIOnTerminalWith(t *testing.T, ext *Extension, cols uint16, args ...string) (stdout string, code int) {
 	t.Helper()
 
 	master, slave, err := ptylib.Open()
@@ -47,7 +54,7 @@ func runCLIOnTerminal(t *testing.T, cols uint16, args ...string) (stdout string,
 	os.Stdout = slave
 	defer func() { os.Stdout = origOut }()
 
-	root := cliRoot()
+	root := cliRootWith(ext)
 	root.SetArgs(append([]string{}, args...))
 	cmd, err := root.ExecuteC()
 	code = Exit(cmd, err, os.Stderr)
@@ -95,4 +102,21 @@ func TestListFitsTheCellsToTheTerminalItPrintsOn(t *testing.T) {
 	require.Equal(t, 0, code)
 	require.Contains(t, piped, "/usr/local/bin/some-very-long-wrapper --with --many --flags --and-then-some-more /a/long/path")
 	require.Contains(t, piped, "wss://a-relay-with-a-very-long-host-name.example.com:8443")
+}
+
+func TestListAllCleansWhatTheServiceSent(t *testing.T) {
+	setupSessionRoots(t)
+	ext := &Extension{Name: "test", RemoteSessions: func(context.Context, io.Writer) ([]RemoteSession, error) {
+		return []RemoteSession{{Name: "work\nname", Status: "ready\t", Address: "octo+work\r", Command: "evil\x1b[2Jname", Relay: "relay.example\x1b", Computer: strings.Repeat("c", 64)}}, nil
+	}}
+	out, code := runCLIOnTerminalWith(t, ext, 80, "session", "list", "--all")
+	require.Equal(t, 0, code)
+	require.NotContains(t, out, "\x1b")
+	lines := strings.Split(strings.TrimSuffix(strings.ReplaceAll(out, "\r\n", "\n"), "\n"), "\n")
+	require.Len(t, lines, 2, out)
+	for _, line := range lines {
+		require.LessOrEqual(t, utf8.RuneCountInString(line), 80, line)
+	}
+	require.Contains(t, lines[1], "evil [2Jname")
+	require.Contains(t, lines[1], "…")
 }

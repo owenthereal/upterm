@@ -72,6 +72,8 @@ homebrew_casks:
       - "etc/man/man1/upterm-config-view.1"
       - "etc/man/man1/upterm-host.1"
       - "etc/man/man1/upterm-join.1"
+      - "etc/man/man1/upterm-login.1"
+      - "etc/man/man1/upterm-logout.1"
       - "etc/man/man1/upterm-proxy.1"
       - "etc/man/man1/upterm-session.1"
       - "etc/man/man1/upterm-session-current.1"
@@ -83,6 +85,7 @@ homebrew_casks:
       - "etc/man/man1/upterm-session-wait.1"
       - "etc/man/man1/upterm-upgrade.1"
       - "etc/man/man1/upterm-version.1"
+      - "etc/man/man1/upterm-whoami.1"
     completions:
       bash: "etc/completion/upterm.bash_completion.sh"
       zsh: "etc/completion/upterm.zsh_completion"
