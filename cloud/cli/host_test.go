@@ -1167,10 +1167,10 @@ type screen struct {
 
 func (s *screen) Write(p []byte) (int, error) {
 	for _, b := range p {
-		switch {
-		case b == cursorQuery[s.seen]:
+		switch b {
+		case cursorQuery[s.seen]:
 			s.seen++
-		case b == cursorQuery[0]:
+		case cursorQuery[0]:
 			s.seen = 1
 		default:
 			s.seen = 0
