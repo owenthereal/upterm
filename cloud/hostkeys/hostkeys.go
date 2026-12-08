@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/owenthereal/upterm/cloud/internal/heldfile"
 	"github.com/owenthereal/upterm/cloud/protocol"
 	"github.com/owenthereal/upterm/host/sessiondir"
 	"golang.org/x/crypto/ssh"
@@ -256,7 +257,10 @@ func Sync(file, service string, a Address, sequence uint64, keys []ssh.PublicKey
 	if err := tmp.Close(); err != nil {
 		return false, err
 	}
-	if err := os.Rename(tmp.Name(), file); err != nil {
+	// ssh, upterm's own lookups and other programs read the file without
+	// sharing delete access, which on Windows refuses the rename while they
+	// have it open.
+	if err := heldfile.Retry(func() error { return os.Rename(tmp.Name(), file) }); err != nil {
 		return false, err
 	}
 	return true, nil

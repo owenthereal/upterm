@@ -355,6 +355,29 @@ func TestStateRejectsSymlinksAndDirectories(t *testing.T) {
 	}
 }
 
+// A link to another private file in the same directory is refused too, not
+// only one that leads out of it.
+func TestStateRefusesALinkToAFileBesideIt(t *testing.T) {
+	root := t.TempDir()
+	s := credential.New(root)
+	if err := s.SetCurrent(service); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "cloud")
+	if err := os.Rename(filepath.Join(dir, "current"), filepath.Join(dir, "target")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("target", filepath.Join(dir, "current")); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("can't create a symlink here: %v", err)
+		}
+		t.Fatal(err)
+	}
+	if got, err := s.Current(); !errors.Is(err, credential.ErrInsecure) {
+		t.Fatalf("Current = %q, %v", got, err)
+	}
+}
+
 func TestDeleteKeepsTheRelayTrust(t *testing.T) {
 	root := t.TempDir()
 	s := credential.New(root)

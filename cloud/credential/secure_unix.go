@@ -8,10 +8,6 @@ import (
 	"syscall"
 )
 
-// noFollow makes opening the profile fail if it has become a symlink since
-// it was checked.
-const noFollow = syscall.O_NOFOLLOW
-
 // private reports whether info is this user's own and grants nobody else any
 // access: on a POSIX filesystem, owner and mode are the boundary.
 func private(info fs.FileInfo) bool {

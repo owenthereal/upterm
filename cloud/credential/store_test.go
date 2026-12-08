@@ -56,6 +56,25 @@ func requirePerm(t *testing.T, path string, want os.FileMode) {
 	}
 }
 
+// openedFileInfo is path's FileInfo from an open handle. On Windows a Stat by
+// path looks up the file's identity only when os.SameFile compares it, so two
+// of them taken at one path always match; a handle's Stat holds the identity
+// of the file it was taken from. The handle is closed before this returns, so
+// it never holds the file against a save.
+func openedFileInfo(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info
+}
+
 func TestProfileModeAndAtomicWrite(t *testing.T) {
 	root := t.TempDir()
 	s := credential.New(root)
@@ -94,19 +113,13 @@ func TestProfileModeAndAtomicWrite(t *testing.T) {
 
 	// A save replaces the file by rename: never rewritten in place, and no
 	// temporary file is left beside it.
-	before, err := os.Lstat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := openedFileInfo(t, path)
 	next := p
 	next.LoginID = otherID
 	if err := s.Save(service, next); err != nil {
 		t.Fatal(err)
 	}
-	after, err := os.Lstat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	after := openedFileInfo(t, path)
 	if os.SameFile(before, after) {
 		t.Fatal("the profile was rewritten in place")
 	}
@@ -117,11 +130,6 @@ func TestProfileModeAndAtomicWrite(t *testing.T) {
 	}
 
 	// A reader sees one whole profile or the other, never a partial file.
-	// Not on Windows, whose rename can't replace a file a reader holds open:
-	// the save fails there instead, and the reader still sees a whole file.
-	if runtime.GOOS == "windows" {
-		return
-	}
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 	wg.Add(1)

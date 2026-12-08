@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/owenthereal/upterm/cloud/internal/heldfile"
 	"github.com/owenthereal/upterm/cloud/protocol"
 	"github.com/owenthereal/upterm/host/sessiondir"
 )
@@ -149,10 +150,7 @@ func (s *Store) ClearCurrent(service string) error {
 		}
 		return err
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
+	return removeFile(path)
 }
 
 // LoadRelayTrust is ErrNotFound when the person authorized none.
@@ -250,6 +248,8 @@ func (s *Store) Load(service string) (Profile, error) {
 }
 
 // readFile applies the profile's privacy and size rules to each state file.
+// It reads through a root on the file's directory, which on Windows opens the
+// file so that a save can still replace it meanwhile.
 func readFile(path string, dirs []string) ([]byte, error) {
 	for _, dir := range dirs {
 		if exists, err := checkDir(dir); err != nil || !exists {
@@ -259,22 +259,19 @@ func readFile(path string, dirs []string) ([]byte, error) {
 			return nil, err
 		}
 	}
-	if _, err := checkFile(path); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(path, os.O_RDONLY|noFollow, 0)
+	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, ErrNotFound
 		}
-		// Most likely a symlink put in its place since checkFile.
-		return nil, fmt.Errorf("%w: %s", ErrInsecure, path)
+		return nil, err
 	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
+	defer func() { _ = root.Close() }()
+	f, info, err := openFile(root, path)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = f.Close() }()
 	if !info.Mode().IsRegular() || !private(info) {
 		return nil, fmt.Errorf("%w: %s", ErrInsecure, path)
 	}
@@ -286,6 +283,45 @@ func readFile(path string, dirs []string) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidProfile, path)
 	}
 	return data, nil
+}
+
+// openAttempts bounds how often openFile starts over because a save replaced
+// the file between its check and its opening.
+const openAttempts = 10
+
+// openFile opens the state file at path for reading, in root, its directory.
+// A root follows a link that stays inside it, so the name is checked first
+// and the file opened must be the one checked; when a save replaced it in
+// between, openFile starts over.
+func openFile(root *os.Root, path string) (*os.File, fs.FileInfo, error) {
+	name := filepath.Base(path)
+	for attempt := 1; ; attempt++ {
+		info, err := root.Lstat(name)
+		checked, err := privateFile(path, info, err)
+		if err != nil {
+			return nil, nil, err
+		}
+		f, err := root.Open(name)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil, nil, ErrNotFound
+			}
+			// Most likely a link leading out of the directory, put in its
+			// place since the check.
+			return nil, nil, fmt.Errorf("%w: %s", ErrInsecure, path)
+		}
+		opened, err := f.Stat()
+		if err == nil && os.SameFile(checked, opened) {
+			return f, opened, nil
+		}
+		_ = f.Close()
+		if err != nil {
+			return nil, nil, err
+		}
+		if attempt == openAttempts {
+			return nil, nil, fmt.Errorf("%w: %s", ErrInsecure, path)
+		}
+	}
 }
 
 // decodeProfile reads exactly the profile's fields, each once, under its
@@ -334,7 +370,10 @@ func (s *Store) Save(service string, p Profile) error {
 }
 
 // writeFile uses the same private directories and atomic replacement for all
-// state, so a reader finds either the old file or the new file, whole.
+// state, so a reader finds either the old file or the new file, whole. It
+// replaces through a root on the file's directory, which on Windows renames
+// with POSIX semantics: readers of the old file keep it, and the name moves
+// to the new one.
 func (s *Store) writeFile(path string, data []byte, dirs []string) error {
 	if err := s.prepareDirs(dirs); err != nil {
 		return err
@@ -342,13 +381,18 @@ func (s *Store) writeFile(path string, data []byte, dirs []string) error {
 	if _, err := checkFile(path); err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
 
 	random := make([]byte, 8)
 	if _, err := rand.Read(random); err != nil {
 		return err
 	}
-	tmp := filepath.Join(filepath.Dir(path), "."+hex.EncodeToString(random)+".tmp")
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	tmp := "." + hex.EncodeToString(random) + ".tmp"
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -360,10 +404,10 @@ func (s *Store) writeFile(path string, data []byte, dirs []string) error {
 		err = closeErr
 	}
 	if err == nil {
-		err = os.Rename(tmp, path)
+		err = heldfile.Retry(func() error { return root.Rename(tmp, filepath.Base(path)) })
 	}
 	if err != nil {
-		_ = os.Remove(tmp)
+		_ = root.Remove(tmp)
 		return err
 	}
 	return nil
@@ -398,7 +442,18 @@ func (s *Store) Delete(service string) error {
 		}
 		return err
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	return removeFile(path)
+}
+
+// removeFile removes the state file at path through a root on its directory,
+// as writeFile replaces it. Its being gone already is not an error.
+func removeFile(path string) error {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err == nil {
+		defer func() { _ = root.Close() }()
+		err = heldfile.Retry(func() error { return root.Remove(filepath.Base(path)) })
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil
@@ -424,6 +479,11 @@ func checkDir(dir string) (bool, error) {
 // absent, ErrInsecure when it is anything but a private regular file.
 func checkFile(path string) (fs.FileInfo, error) {
 	info, err := os.Lstat(path)
+	return privateFile(path, info, err)
+}
+
+// privateFile is checkFile's rule for path, given what an Lstat of it said.
+func privateFile(path string, info fs.FileInfo, err error) (fs.FileInfo, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrNotFound
 	}

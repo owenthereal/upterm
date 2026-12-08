@@ -44,6 +44,20 @@ func read(t *testing.T, file string) string {
 	return string(data)
 }
 
+// openedFileInfo is file's FileInfo from an open handle. On Windows a Stat by
+// path looks up the file's identity only when os.SameFile compares it, so two
+// of them taken at one path always match; a handle's Stat holds the identity
+// of the file it was taken from. The handle is closed before this returns.
+func openedFileInfo(t *testing.T, file string) os.FileInfo {
+	t.Helper()
+	f, err := os.Open(file)
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	require.NoError(t, err)
+	return info
+}
+
 func syncKeys(t *testing.T, file string, a hostkeys.Address, sequence uint64, keys ...ssh.PublicKey) bool {
 	t.Helper()
 	release, err := hostkeys.Lock(context.Background(), file)
@@ -67,11 +81,9 @@ func TestSyncWritesExactlyThePublishedKeys(t *testing.T) {
 	// A chosen old time detects a write even on filesystems with coarse clocks.
 	stamp := time.Unix(1_600_000_000, 0)
 	require.NoError(t, os.Chtimes(file, stamp, stamp))
-	before, err := os.Stat(file)
-	require.NoError(t, err)
+	before := openedFileInfo(t, file)
 	require.False(t, syncKeys(t, file, a, 4, three))
-	after, err := os.Stat(file)
-	require.NoError(t, err)
+	after := openedFileInfo(t, file)
 	require.Equal(t, before.ModTime(), after.ModTime())
 	require.True(t, os.SameFile(before, after))
 	got, sequence, ok, err := hostkeys.Marked(file, service)
