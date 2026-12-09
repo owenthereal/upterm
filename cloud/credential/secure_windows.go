@@ -186,12 +186,14 @@ const (
 	mediumIntegrity = 0x2000
 )
 
-// passesLabel reports whether the directory open as dir passes on a label
-// that keeps processes below Medium from reading the files created in it: an
-// entry inherited by files, at Medium or above, denying read-up. A directory
-// with no label passes on none, and the implicit Medium label a new file then
-// has denies write-up alone. A process below Medium can't set a label at
-// Medium, so every directory passes for it.
+// passesLabel reports whether the label every file created in the directory
+// open as dir ends up with keeps processes below Medium from reading it. A
+// new file inherits each label entry the directory passes on to files, and
+// Windows enforces only one of them, so the directory must pass on at least
+// one, and every one it passes on must be at Medium or above and deny
+// read-up. A directory that passes on none leaves a new file the implicit
+// Medium label, which denies write-up alone. A process below Medium can't
+// set a label at Medium, so every directory passes for it.
 func passesLabel(dir *os.File) (bool, error) {
 	level, err := sessiondir.ProcessIntegrityLevel()
 	if err != nil {
@@ -225,19 +227,23 @@ func passesLabel(dir *os.File) (bool, error) {
 	if sacl == nil {
 		return false, nil
 	}
+	passedOn := false
 	for i := range uint32(sacl.AceCount) {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		if err := windows.GetAce(sacl, i, &ace); err != nil {
 			return false, err
 		}
-		if ace.Header.AceType != labelACEType || ace.Header.AceFlags&windows.OBJECT_INHERIT_ACE == 0 || ace.Mask&noReadUp == 0 {
+		if ace.Header.AceType != labelACEType || ace.Header.AceFlags&windows.OBJECT_INHERIT_ACE == 0 {
+			// Not a label, or not one a file inherits.
 			continue
 		}
-		if labelled, ok := sessiondir.IntegrityLevelOf((*windows.SID)(unsafe.Pointer(&ace.SidStart))); ok && labelled >= mediumIntegrity {
-			return true, nil
+		labelled, ok := sessiondir.IntegrityLevelOf((*windows.SID)(unsafe.Pointer(&ace.SidStart)))
+		if !ok || labelled < mediumIntegrity || ace.Mask&noReadUp == 0 {
+			return false, nil
 		}
+		passedOn = true
 	}
-	return false, nil
+	return passedOn, nil
 }
 
 // creatorTrusted reports whether Windows gives what this process creates an

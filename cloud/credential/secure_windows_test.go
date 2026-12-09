@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unsafe"
@@ -537,15 +538,19 @@ func TestNewDirectoriesCarryAMediumLabel(t *testing.T) {
 	}
 }
 
+// lowLevel is the integrity SID of Low.
+const lowLevel = "S-1-16-4096"
+
 // A save into a directory whose label wouldn't keep a lower-integrity process
 // from reading the new file refuses before it creates anything there: a label
-// below Medium, a Medium one that doesn't deny read-up, and no label at all,
-// which leaves a new file the implicit Medium label, denying write-up alone.
-// Each DACL passes, but denies this user FILE_ADD_FILE, so a save that got as
-// far as creating its temporary file would fail with access denied instead.
-// A process below Medium can't set a label at Medium, so its saves don't
-// check the label, and the test needs a process at Medium or above; on CI it
-// fails rather than skip.
+// below Medium, a Medium one that doesn't deny read-up, no label at all, which
+// leaves a new file the implicit Medium label, denying write-up alone, and a
+// label that would do beside one below Medium, since a new file inherits both
+// and Windows enforces only one. Each DACL passes, but denies this user
+// FILE_ADD_FILE, so a save that got as far as creating its temporary file
+// would fail with access denied instead. A process below Medium can't set a
+// label at Medium, so its saves don't check the label, and the test needs a
+// process at Medium or above; on CI it fails rather than skip.
 func TestSaveRefusesADirectoryWithoutANoReadUpLabel(t *testing.T) {
 	level, err := sessiondir.ProcessIntegrityLevel()
 	if err != nil {
@@ -559,36 +564,51 @@ func TestSaveRefusesADirectoryWithoutANoReadUpLabel(t *testing.T) {
 		t.Skip(reason)
 	}
 	const denyAdd = "D:P(D;;0x2;;;%U%)(A;OICI;FA;;;%U%)"
+	const bothKinds = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE
+	const policy = noReadUp | noWriteUp | noExecuteUp
 	for _, c := range destinations() {
-		for _, form := range []struct{ name, label string }{
-			{"low", "S:(ML;OICI;NRNWNX;;;LW)"},
-			{"inherited only without no-read-up", "S:(ML;OICIIO;NW;;;ME)"},
-			{"unlabelled", ""},
+		for _, form := range []struct {
+			name, apply string
+			// set are the entries apply gives the directory.
+			set []label
+		}{
+			{"low", "S:(ML;OICI;NRNWNX;;;LW)", []label{{lowLevel, policy, bothKinds}}},
+			{"inherited only without no-read-up", "S:(ML;OICIIO;NW;;;ME)",
+				[]label{{mediumLevel, noWriteUp, bothKinds | windows.INHERIT_ONLY_ACE}}},
+			{"unlabelled", "", nil},
+			{"medium beside low", "S:(ML;OICI;NRNWNX;;;ME)(ML;OICI;NRNWNX;;;LW)",
+				[]label{{mediumLevel, policy, bothKinds}, {lowLevel, policy, bothKinds}}},
 		} {
 			t.Run(c.name+"/"+form.name, func(t *testing.T) {
 				root := t.TempDir()
 				s := credential.New(root)
 				dir := c.dir(root)
-				if form.label == "" {
+				if form.apply == "" {
 					handMadeStore(t, root)
 				} else {
 					c.empty(t, s, root)
 				}
 				before := entryNames(t, dir)
 				withDACL(t, dir, denyAdd)
-				if form.label != "" {
-					setLabel(t, dir, form.label)
+				if form.apply != "" {
+					setLabel(t, dir, form.apply)
 				}
 				found, sddl := labels(t, dir)
-				if form.label == "" {
+				if form.apply == "" {
 					if len(found) != 0 {
 						t.Fatalf("the fixture is wrong: %s carries a label: %s", dir, sddl)
 					}
 					// Whether Windows reports no SACL here, or an empty one,
 					// decides which way the save refuses it.
 					t.Logf("%s's label reads as %q", dir, sddl)
-				} else if len(found) != 1 || found[0].flags&windows.INHERITED_ACE != 0 {
-					t.Fatalf("the fixture is wrong: %s should carry the label %s alone: %s", dir, form.label, sddl)
+				}
+				// A label the parent passes on may sit beside the ones set.
+				// Each form sets at least one that fails, and one is enough
+				// to refuse the save.
+				for _, want := range form.set {
+					if !slices.Contains(found, want) {
+						t.Fatalf("the fixture is wrong: %s doesn't carry %+v, set by %s: %s", dir, want, form.apply, sddl)
+					}
 				}
 				wantInsecure(t, c.save(s), dir)
 				requireEntries(t, dir, before...)
