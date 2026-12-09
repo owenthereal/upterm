@@ -468,6 +468,73 @@ func TestSaveRefusesADirectoryNewFilesWouldNotBePrivateIn(t *testing.T) {
 	}
 }
 
+// A save refuses a link or a directory where its file goes, naming the file,
+// and changes nothing: the link stays a link, the file it leads to keeps its
+// bytes, the directory stays empty, and nothing is left beside them. The
+// store made every directory on the way, so only what is at the file's name
+// stands in the save's way. The link leads to the same kind of state saved by
+// another store, private and regular, which a check that followed the link
+// would pass. Links need a privilege CI's runner holds, so there the test
+// fails rather than skip when it can't make one.
+func TestSavesRefuseALinkOrDirectoryWhereTheFileGoes(t *testing.T) {
+	for _, k := range stateKinds() {
+		// emptied is a store k saved in, with the file then removed, and
+		// where that file went.
+		emptied := func(t *testing.T) (*credential.Store, string) {
+			t.Helper()
+			root, s := k.saved(t)
+			file := k.file(root)
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+			return s, file
+		}
+		t.Run(k.name+"/link", func(t *testing.T) {
+			s, file := emptied(t)
+			elsewhere := t.TempDir()
+			if err := k.save(credential.New(elsewhere)); err != nil {
+				t.Fatal(err)
+			}
+			target := k.file(elsewhere)
+			original := contents(t, target)
+			if err := os.Symlink(target, file); err != nil {
+				reason := fmt.Sprintf("can't create a symlink here: %v", err)
+				if os.Getenv("GITHUB_ACTIONS") == "true" {
+					t.Fatal(reason)
+				}
+				t.Skip(reason)
+			}
+			wantInsecure(t, k.save(s), file)
+			info, err := os.Lstat(file)
+			if err != nil {
+				t.Fatalf("the link is gone: %v", err)
+			}
+			if info.Mode().Type() != fs.ModeSymlink {
+				t.Errorf("%s is %v, no longer a link to %s", file, info.Mode(), target)
+			}
+			wantContents(t, target, original)
+			requireEntries(t, filepath.Dir(file), filepath.Base(file))
+		})
+		t.Run(k.name+"/directory", func(t *testing.T) {
+			s, file := emptied(t)
+			if err := os.Mkdir(file, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			wantInsecure(t, k.save(s), file)
+			info, err := os.Lstat(file)
+			if err != nil {
+				t.Fatalf("the directory is gone: %v", err)
+			}
+			if !info.IsDir() {
+				t.Errorf("%s is %v, no longer a directory", file, info.Mode())
+			} else {
+				requireEntries(t, file)
+			}
+			requireEntries(t, filepath.Dir(file), filepath.Base(file))
+		})
+	}
+}
+
 // mediumLevel is the integrity SID of Medium, the level of a normal prompt.
 const mediumLevel = "S-1-16-8192"
 
