@@ -386,17 +386,19 @@ func (s *Store) writeState(path string, data []byte, names ...string) error {
 // one. Whatever would make the new file reachable by anyone else is refused
 // before the temporary file exists.
 func replaceIn(dir *os.Root, name string, data []byte) error {
+	// Cleaned, as filepath.Join names every other object refused.
+	dirPath := filepath.Clean(dir.Name())
 	d, err := dir.Open(".")
 	if err != nil {
-		return inspecting(dir.Name(), inDir(dir.Name(), err))
+		return inspecting(dirPath, inDir(dir.Name(), err))
 	}
 	labelled, err := passesLabel(d)
 	_ = d.Close()
 	if err != nil {
-		return inspecting(dir.Name(), err)
+		return inspecting(dirPath, err)
 	}
 	if !labelled {
-		return insecure(dir.Name())
+		return insecure(dirPath)
 	}
 	if err := checkIn(dir, name); err != nil && !errors.Is(err, ErrNotFound) {
 		return err

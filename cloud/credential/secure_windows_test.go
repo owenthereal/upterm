@@ -538,19 +538,27 @@ func TestSavesRefuseALinkOrDirectoryWhereTheFileGoes(t *testing.T) {
 // mediumLevel is the integrity SID of Medium, the level of a normal prompt.
 const mediumLevel = "S-1-16-8192"
 
+// mediumRID is Medium as a level, the way sessiondir.ProcessIntegrityLevel
+// reads one.
+const mediumRID = 0x2000
+
 // The directories the store creates are private from the moment they exist:
 // a protected DACL granting this user alone, and one mandatory label at
 // Medium denying read-up, write-up and execute-up, on the directory and
 // passed on to what it holds, so the login saved in it inherits that label.
 // Medium and no higher, whatever this process's level, so a login saved from
 // an elevated prompt stays usable from a normal one. CI's runner is elevated,
-// so there this shows the cap.
+// so there this shows the cap, and the test fails if the process isn't above
+// Medium.
 func TestNewDirectoriesCarryAMediumLabel(t *testing.T) {
 	level, err := sessiondir.ProcessIntegrityLevel()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("this process runs at integrity level %#x", level)
+	if level <= mediumRID && os.Getenv("GITHUB_ACTIONS") == "true" {
+		t.Fatalf("this process runs at integrity level %#x, not above Medium, so its new directories can't show that their label stops at Medium", level)
+	}
 	root := t.TempDir()
 	if err := credential.New(root).Save(service, login()); err != nil {
 		t.Fatal(err)
@@ -625,7 +633,7 @@ func TestSaveRefusesADirectoryWithoutANoReadUpLabel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if level < 0x2000 {
+	if level < mediumRID {
 		reason := fmt.Sprintf("this process runs at integrity level %#x, below Medium, where a save doesn't check the label", level)
 		if os.Getenv("GITHUB_ACTIONS") == "true" {
 			t.Fatal(reason)
@@ -645,8 +653,6 @@ func TestSaveRefusesADirectoryWithoutANoReadUpLabel(t *testing.T) {
 			{"inherited only without no-read-up", "S:(ML;OICIIO;NW;;;ME)",
 				[]label{{mediumLevel, noWriteUp, bothKinds | windows.INHERIT_ONLY_ACE}}},
 			{"unlabelled", "", nil},
-			{"medium beside low", "S:(ML;OICI;NRNWNX;;;ME)(ML;OICI;NRNWNX;;;LW)",
-				[]label{{mediumLevel, policy, bothKinds}, {lowLevel, policy, bothKinds}}},
 		} {
 			t.Run(c.name+"/"+form.name, func(t *testing.T) {
 				root := t.TempDir()
@@ -683,7 +689,65 @@ func TestSaveRefusesADirectoryWithoutANoReadUpLabel(t *testing.T) {
 				requireEntries(t, dir, before...)
 			})
 		}
+		t.Run(c.name+"/medium beside low", func(t *testing.T) {
+			root := t.TempDir()
+			s := credential.New(root)
+			dir := c.dir(root)
+			c.empty(t, s, root)
+			before := entryNames(t, dir)
+			withDACL(t, dir, denyAdd)
+			labelMediumBesideLow(t, dir)
+			wantInsecure(t, c.save(s), dir)
+			requireEntries(t, dir, before...)
+		})
 	}
+}
+
+// labelMediumBesideLow gives dir, a directory the store made, a Medium label
+// that would do beside a Low one, both passed on to the files created in it.
+// It first sets the two as dir's own. Windows may not keep two labels set
+// that way, so when dir doesn't hold both, dir gets the store's own Medium
+// label back and inherits a Low one from its parent instead. It logs which
+// form it built, and fails, with both forms' labels, when neither holds both.
+func labelMediumBesideLow(t *testing.T, dir string) {
+	t.Helper()
+	const both = "S:(ML;OICI;NRNWNX;;;ME)(ML;OICI;NRNWNX;;;LW)"
+	err := applyLabel(dir, both)
+	found, own := labels(t, dir)
+	if err == nil && lowBesideAnother(found) {
+		t.Logf("%s holds both labels as its own: %s", dir, own)
+		return
+	}
+	t.Logf("setting %s on %s left %s (%v); inheriting the Low label from its parent instead", both, dir, own, err)
+	parent := filepath.Dir(dir)
+	setLabel(t, dir, "S:(ML;OICI;NRNWNX;;;ME)")
+	setLabel(t, parent, "S:(ML;OICI;NRNWNX;;;LW)")
+	found, inherited := labels(t, dir)
+	if !lowBesideAnother(found) {
+		t.Fatalf("the fixture is wrong: %s doesn't pass on a label below Medium beside another, whether both are set as its own (%v): %s, or the Low one is inherited from %s: %s",
+			dir, err, own, parent, inherited)
+	}
+	t.Logf("%s inherits the Low label from %s beside its own Medium one: %s", dir, parent, inherited)
+}
+
+// lowBesideAnother reports whether found holds at least two labels that the
+// files created under them inherit, one of them below Medium.
+func lowBesideAnother(found []label) bool {
+	passedOn, low := 0, false
+	for _, l := range found {
+		if l.flags&windows.OBJECT_INHERIT_ACE == 0 {
+			continue
+		}
+		passedOn++
+		sid, err := windows.StringToSid(l.sid)
+		if err != nil {
+			continue
+		}
+		if level, ok := sessiondir.IntegrityLevelOf(sid); ok && level < mediumRID {
+			low = true
+		}
+	}
+	return passedOn >= 2 && low
 }
 
 // handMadeStore makes cloud\ and its package directories under root as the
@@ -754,6 +818,9 @@ func TestLongStatePathsWork(t *testing.T) {
 // highLevel is the integrity SID of High, the level of an elevated prompt.
 const highLevel = "S-1-16-12288"
 
+// highRID is High as a level, as mediumRID is Medium.
+const highRID = 0x3000
+
 // recoveryCommand lowers an older store's label to Medium, run once from an
 // elevated Command Prompt, so that a normal prompt can use the store again.
 // Owners are given this exact text, so the test runs it as written.
@@ -771,7 +838,7 @@ func TestLoweringAnOlderStoresLabelKeepsItsLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if level < 0x3000 {
+	if level < highRID {
 		reason := fmt.Sprintf("this process runs at integrity level %#x, below High, so it can't label a store High", level)
 		if os.Getenv("GITHUB_ACTIONS") == "true" {
 			t.Fatal(reason)
@@ -815,13 +882,19 @@ func TestLoweringAnOlderStoresLabelKeepsItsLogin(t *testing.T) {
 	}), "LOCALAPPDATA="+base)
 	out, err := cmd.CombinedOutput()
 	t.Logf("%s, with LOCALAPPDATA=%s, printed:\n%s", recoveryCommand, base, out)
+	lowered := []string{cloud, logins, file}
 	if err != nil {
+		// What the command left behind, for the record.
+		for _, path := range lowered {
+			found, sddl := labels(t, path)
+			t.Logf("after the failed command, %s holds the labels %+v: %s", path, found, sddl)
+		}
 		t.Fatalf("%s: %v", recoveryCommand, err)
 	}
 
 	// An elevated process reads a High login as easily as a Medium one, so
 	// the labels themselves show the store was lowered.
-	for _, path := range []string{cloud, logins, file} {
+	for _, path := range lowered {
 		found, sddl := labels(t, path)
 		t.Logf("after the command, %s's label is %s", path, sddl)
 		applying := 0

@@ -148,20 +148,28 @@ func restoreThroughWriteDAC(path string) (err error) {
 	return nil
 }
 
-// setLabel gives path the mandatory label sddl describes, an "S:(ML;…)"
+// applyLabel gives path the mandatory label sddl describes, an "S:(ML;…)"
 // string, in place of the label it has.
-func setLabel(t *testing.T, path, sddl string) {
-	t.Helper()
+func applyLabel(path, sddl string) error {
 	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
-		t.Fatalf("parsing %s: %v", sddl, err)
+		return fmt.Errorf("parsing %s: %w", sddl, err)
 	}
 	sacl, _, err := sd.SACL()
 	if err != nil || sacl == nil {
-		t.Fatalf("%s holds no label (%v)", sddl, err)
+		return fmt.Errorf("%s holds no label (%v)", sddl, err)
 	}
 	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION, nil, nil, nil, sacl); err != nil {
-		t.Fatalf("giving %s the label %s: %v", path, sddl, err)
+		return fmt.Errorf("giving %s the label %s: %w", path, sddl, err)
+	}
+	return nil
+}
+
+// setLabel gives path the label sddl describes, as applyLabel does.
+func setLabel(t *testing.T, path, sddl string) {
+	t.Helper()
+	if err := applyLabel(path, sddl); err != nil {
+		t.Fatal(err)
 	}
 }
 

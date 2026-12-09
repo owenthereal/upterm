@@ -137,8 +137,9 @@ func privateEntry(dir *os.Root, name string) (looked fs.FileInfo, private bool, 
 // openRelative opens or creates name in dir through dir's own handle, not by
 // path, with NtCreateFile, never following a reparse point. sd, when not nil,
 // is the security of what it creates. Like dir's own opens, it shares read,
-// write and delete, and looks name up regardless of case. An error is a
-// *fs.PathError naming name.
+// write and delete, and looks name up regardless of case. Only the open or
+// create itself fails with a *fs.PathError naming name; an error reaching
+// dir's own handle is returned as it is.
 func openRelative(dir *os.Root, name string, access, disposition, options uint32, sd *windows.SECURITY_DESCRIPTOR) (windows.Handle, error) {
 	d, err := dir.Open(".")
 	if err != nil {
@@ -312,6 +313,11 @@ func mkdirPrivate(parent *os.Root, name string) error {
 	h, err := openRelative(parent, name, windows.SYNCHRONIZE|windows.FILE_LIST_DIRECTORY, windows.FILE_CREATE,
 		windows.FILE_DIRECTORY_FILE|windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_OPEN_REPARSE_POINT, sd)
 	if err != nil {
+		// openRelative reports the create as an open; it is a mkdir. An
+		// error reaching parent's handle names something else, and stays.
+		if e, ok := err.(*fs.PathError); ok && e.Path == name {
+			return &fs.PathError{Op: "mkdir", Path: name, Err: e.Err}
+		}
 		return err
 	}
 	_ = windows.CloseHandle(h)
