@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"unsafe"
 
@@ -680,4 +682,123 @@ func TestLongStatePathsWork(t *testing.T) {
 	withDACL(t, logins, "D:P(A;OICI;FA;;;%U%)(A;;FR;;;BG)")
 	_, err := s.Load(service)
 	wantInsecure(t, err, logins)
+}
+
+// highLevel is the integrity SID of High, the level of an elevated prompt.
+const highLevel = "S-1-16-12288"
+
+// recoveryCommand lowers an older store's label to Medium, run once from an
+// elevated Command Prompt, so that a normal prompt can use the store again.
+// Owners are given this exact text, so the test runs it as written.
+const recoveryCommand = `icacls "%LOCALAPPDATA%\upterm\cloud" /setintegritylevel "(OI)(CI)M:(NW)(NR)(NX)" /T`
+
+// Builds that labelled the store's directories at the creating process's own
+// level left a store saved from an elevated prompt High, which a normal prompt
+// refuses. recoveryCommand lowers every label in it to Medium, keeping read-up,
+// write-up and execute-up denied; the login saved there still loads, and a
+// login saved afterwards inherits a label that keeps lower readers out. The
+// test sets High labels, which only a process at High or above can, so it
+// needs one; on CI it fails rather than skip.
+func TestLoweringAnOlderStoresLabelKeepsItsLogin(t *testing.T) {
+	level, err := sessiondir.ProcessIntegrityLevel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if level < 0x3000 {
+		reason := fmt.Sprintf("this process runs at integrity level %#x, below High, so it can't label a store High", level)
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatal(reason)
+		}
+		t.Skip(reason)
+	}
+
+	base := t.TempDir()
+	root := filepath.Join(base, "upterm")
+	s := credential.New(root)
+	if err := s.Save(service, login()); err != nil {
+		t.Fatal(err)
+	}
+	cloud := filepath.Join(root, "cloud")
+	logins := filepath.Join(cloud, "logins")
+	file := loginPath(root, service)
+
+	// The store an elevated first save left: High, on the directories and
+	// passed on to what they hold, and on the login.
+	const policy = noReadUp | noWriteUp | noExecuteUp
+	const bothKinds = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE
+	for _, older := range []struct {
+		path, apply string
+		set         label
+	}{
+		{cloud, "S:(ML;OICI;NRNWNX;;;HI)", label{highLevel, policy, bothKinds}},
+		{logins, "S:(ML;OICI;NRNWNX;;;HI)", label{highLevel, policy, bothKinds}},
+		{file, "S:(ML;;NRNWNX;;;HI)", label{highLevel, policy, 0}},
+	} {
+		setLabel(t, older.path, older.apply)
+		if found, sddl := labels(t, older.path); !slices.Contains(found, older.set) {
+			t.Fatalf("the fixture is wrong: %s doesn't carry %+v, set by %s: %s", older.path, older.set, older.apply, sddl)
+		}
+	}
+
+	cmd := exec.Command("cmd.exe")
+	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /d /c ` + recoveryCommand}
+	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return strings.EqualFold(name, "LOCALAPPDATA")
+	}), "LOCALAPPDATA="+base)
+	out, err := cmd.CombinedOutput()
+	t.Logf("%s, with LOCALAPPDATA=%s, printed:\n%s", recoveryCommand, base, out)
+	if err != nil {
+		t.Fatalf("%s: %v", recoveryCommand, err)
+	}
+
+	// An elevated process reads a High login as easily as a Medium one, so
+	// the labels themselves show the store was lowered.
+	for _, path := range []string{cloud, logins, file} {
+		found, sddl := labels(t, path)
+		t.Logf("after the command, %s's label is %s", path, sddl)
+		applying := 0
+		for _, l := range found {
+			if l.flags&windows.INHERIT_ONLY_ACE != 0 {
+				continue
+			}
+			applying++
+			if l.sid != mediumLevel || l.mask != policy {
+				t.Errorf("%s is labelled %s, policy %#x, flags %#x; want %s, policy %#x: %s",
+					path, l.sid, l.mask, l.flags, mediumLevel, policy, sddl)
+			}
+			if path != file && l.flags&windows.OBJECT_INHERIT_ACE == 0 {
+				t.Errorf("%s's label %s, flags %#x, isn't passed on to the files it holds: %s", path, l.sid, l.flags, sddl)
+			}
+		}
+		if applying == 0 {
+			t.Errorf("%s holds no label entry that applies to it: %s", path, sddl)
+		}
+	}
+
+	if got, err := s.Load(service); err != nil || got != login() {
+		_, sddl := labels(t, file)
+		t.Fatalf("Load = %+v, %v; want %+v (%s's label: %s)", got, err, login(), file, sddl)
+	}
+	next := login()
+	next.LoginID = otherID
+	if err := s.Save(service, next); err != nil {
+		_, sddl := labels(t, logins)
+		t.Fatalf("Save: %v (%s's label: %s)", err, logins, sddl)
+	}
+	found, sddl := labels(t, file)
+	t.Logf("the login saved afterwards has the label %s", sddl)
+	inherited := false
+	for _, l := range found {
+		if l.sid != mediumLevel || l.mask&noReadUp == 0 {
+			t.Errorf("%s is labelled %s, policy %#x, flags %#x; want %s, denying read-up: %s",
+				file, l.sid, l.mask, l.flags, mediumLevel, sddl)
+		}
+		if l.flags&windows.INHERITED_ACE != 0 {
+			inherited = true
+		}
+	}
+	if !inherited {
+		t.Errorf("%s inherits no label from %s: %s", file, logins, sddl)
+	}
 }
