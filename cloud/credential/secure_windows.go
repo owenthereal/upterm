@@ -4,9 +4,9 @@ package credential
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"unsafe"
 
 	"github.com/owenthereal/upterm/host/sessiondir"
@@ -178,24 +178,136 @@ func openRelative(dir *os.Root, name string, access, disposition, options uint32
 	return h, nil
 }
 
-// passesLabel accepts every directory: the label mkdirPrivate sets is the one
-// the directory's files inherit.
-func passesLabel(*os.File) (bool, error) { return true, nil }
+// The mandatory label pieces x/sys/windows doesn't export: the ACE type, the
+// policy bit denying read-up, and Medium, the level of a normal prompt.
+const (
+	labelACEType    = 0x11
+	noReadUp        = 0x2
+	mediumIntegrity = 0x2000
+)
 
-// creatorTrusted accepts the owner Windows gives what this process creates.
-func creatorTrusted() (bool, error) { return true, nil }
+// passesLabel reports whether the directory open as dir passes on a label
+// that keeps processes below Medium from reading the files created in it: an
+// entry inherited by files, at Medium or above, denying read-up. A directory
+// with no label passes on none, and the implicit Medium label a new file then
+// has denies write-up alone. A process below Medium can't set a label at
+// Medium, so every directory passes for it.
+func passesLabel(dir *os.File) (bool, error) {
+	level, err := sessiondir.ProcessIntegrityLevel()
+	if err != nil {
+		return false, err
+	}
+	if level < mediumIntegrity {
+		return true, nil
+	}
+	conn, err := dir.SyscallConn()
+	if err != nil {
+		return false, err
+	}
+	var sd *windows.SECURITY_DESCRIPTOR
+	var readErr error
+	if err := conn.Control(func(fd uintptr) {
+		sd, readErr = windows.GetSecurityInfo(windows.Handle(fd), windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION)
+	}); err != nil {
+		return false, err
+	}
+	if readErr != nil {
+		return false, readErr
+	}
+	sacl, _, err := sd.SACL()
+	if errors.Is(err, windows.ERROR_OBJECT_NOT_FOUND) {
+		// No label at all.
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if sacl == nil {
+		return false, nil
+	}
+	for i := range uint32(sacl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(sacl, i, &ace); err != nil {
+			return false, err
+		}
+		if ace.Header.AceType != labelACEType || ace.Header.AceFlags&windows.OBJECT_INHERIT_ACE == 0 || ace.Mask&noReadUp == 0 {
+			continue
+		}
+		if labelled, ok := sessiondir.IntegrityLevelOf((*windows.SID)(unsafe.Pointer(&ace.SidStart))); ok && labelled >= mediumIntegrity {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 
-// mkdirPrivate creates name in parent and gives it the DACL and integrity
-// label of a session directory: protected, granting this user alone,
-// inherited by the files created in it. A directory it created and could not
-// secure is removed rather than left looking usable.
+// creatorTrusted reports whether Windows gives what this process creates an
+// owner trusted with this package's state. That owner is the process token's
+// default owner, TokenOwner, whatever the parent directory says.
+func creatorTrusted() (bool, error) {
+	// []uint64 rather than []byte keeps the TOKEN_OWNER at the buffer's start,
+	// which holds a pointer, aligned for checkptr, as tokenIntegrityRID in
+	// host/sessiondir explains.
+	buf := make([]uint64, 16)
+	var n uint32
+	token := windows.GetCurrentProcessToken()
+	for {
+		err := windows.GetTokenInformation(token, windows.TokenOwner, (*byte)(unsafe.Pointer(&buf[0])), uint32(len(buf)*8), &n)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) || int(n) <= len(buf)*8 {
+			return false, fmt.Errorf("read the token's default owner: %w", err)
+		}
+		buf = make([]uint64, (int(n)+7)/8)
+	}
+	return trustedOwner(*(**windows.SID)(unsafe.Pointer(&buf[0])))
+}
+
+// cloudDirSecurity is the security of a directory this package creates: a
+// protected DACL granting this user alone, passed on to the files and folders
+// in it, and a mandatory label denying read-up, write-up and execute-up,
+// passed on the same way. The label is at this process's integrity level, but
+// no higher than Medium, so a login saved from an elevated prompt is still
+// this user's from a normal one.
+func cloudDirSecurity() (*windows.SECURITY_DESCRIPTOR, error) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, fmt.Errorf("current user: %w", err)
+	}
+	level, err := sessiondir.ProcessIntegrityLevel()
+	if err != nil {
+		return nil, err
+	}
+	level = min(level, mediumIntegrity)
+	sd, err := windows.SecurityDescriptorFromString(fmt.Sprintf("D:P(A;OICI;GA;;;%s)S:(ML;OICI;NRNWNX;;;S-1-16-%d)", user.User.Sid, level))
+	if err != nil {
+		return nil, fmt.Errorf("build the security of a new directory: %w", err)
+	}
+	sacl, _, err := sd.SACL()
+	if err != nil {
+		return nil, fmt.Errorf("integrity label S-1-16-%d has no SACL: %w", level, err)
+	}
+	if sacl == nil {
+		// A present but empty SACL would create the directory with no label.
+		return nil, fmt.Errorf("integrity label S-1-16-%d parsed to an empty SACL", level)
+	}
+	return sd, nil
+}
+
+// mkdirPrivate creates name in parent, through parent's handle, with
+// cloudDirSecurity in the create itself, so the directory is never anything
+// but private and there is nothing half-made to remove. An existing name is an
+// error satisfying fs.ErrExist.
 func mkdirPrivate(parent *os.Root, name string) error {
-	if err := parent.Mkdir(name, 0o700); err != nil {
+	sd, err := cloudDirSecurity()
+	if err != nil {
 		return err
 	}
-	if err := sessiondir.SecureDir(filepath.Join(parent.Name(), name)); err != nil {
-		_ = parent.Remove(name)
+	h, err := openRelative(parent, name, windows.SYNCHRONIZE|windows.FILE_LIST_DIRECTORY, windows.FILE_CREATE,
+		windows.FILE_DIRECTORY_FILE|windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_OPEN_REPARSE_POINT, sd)
+	if err != nil {
 		return err
 	}
+	_ = windows.CloseHandle(h)
 	return nil
 }

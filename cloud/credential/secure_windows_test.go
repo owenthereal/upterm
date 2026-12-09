@@ -14,6 +14,7 @@ import (
 	"unsafe"
 
 	"github.com/owenthereal/upterm/cloud/credential"
+	"github.com/owenthereal/upterm/host/sessiondir"
 	"golang.org/x/sys/windows"
 )
 
@@ -389,21 +390,18 @@ func TestStateWhoseSecurityCannotBeReadIsRefused(t *testing.T) {
 	}
 }
 
-// A save into a directory whose files wouldn't be private refuses before it
-// creates anything there: when the directory passes on a grant to another
-// user, or passes on nothing, which leaves a new file the creating token's
-// default DACL. Each DACL also denies this user FILE_ADD_FILE, so a save that
-// got as far as creating its temporary file would fail with access denied
-// instead.
-func TestSaveRefusesADirectoryNewFilesWouldNotBePrivateIn(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		dir  func(root string) string
-		// empty leaves the directory in place without the save's
-		// destination.
-		empty func(t *testing.T, s *credential.Store, root string)
-		save  func(*credential.Store) error
-	}{{
+// destination is a package directory a save writes its file into.
+type destination struct {
+	name string
+	dir  func(root string) string
+	// empty leaves the directory in place without the save's destination.
+	empty func(t *testing.T, s *credential.Store, root string)
+	save  func(*credential.Store) error
+}
+
+// destinations are the directories each kind of save writes into.
+func destinations() []destination {
+	return []destination{{
 		name: "logins",
 		dir:  func(root string) string { return filepath.Join(root, "cloud", "logins") },
 		empty: func(t *testing.T, s *credential.Store, _ string) {
@@ -438,7 +436,17 @@ func TestSaveRefusesADirectoryNewFilesWouldNotBePrivateIn(t *testing.T) {
 			release()
 		},
 		save: func(s *credential.Store) error { return s.SetCurrent(service) },
-	}} {
+	}}
+}
+
+// A save into a directory whose files wouldn't be private refuses before it
+// creates anything there: when the directory passes on a grant to another
+// user, or passes on nothing, which leaves a new file the creating token's
+// default DACL. Each DACL also denies this user FILE_ADD_FILE, so a save that
+// got as far as creating its temporary file would fail with access denied
+// instead.
+func TestSaveRefusesADirectoryNewFilesWouldNotBePrivateIn(t *testing.T) {
+	for _, c := range destinations() {
 		for _, form := range []dacl{
 			{"passes a grant on", "D:P(D;;0x2;;;%U%)(A;OICI;FA;;;%U%)(A;OIIO;FR;;;BG)"},
 			{"passes nothing on", "D:P(D;;0x2;;;%U%)(A;;FA;;;%U%)"},
@@ -455,6 +463,151 @@ func TestSaveRefusesADirectoryNewFilesWouldNotBePrivateIn(t *testing.T) {
 			})
 		}
 	}
+}
+
+// mediumLevel is the integrity SID of Medium, the level of a normal prompt.
+const mediumLevel = "S-1-16-8192"
+
+// The directories the store creates are private from the moment they exist:
+// a protected DACL granting this user alone, and one mandatory label at
+// Medium denying read-up, write-up and execute-up, on the directory and
+// passed on to what it holds, so the login saved in it inherits that label.
+// Medium and no higher, whatever this process's level, so a login saved from
+// an elevated prompt stays usable from a normal one. CI's runner is elevated,
+// so there this shows the cap.
+func TestNewDirectoriesCarryAMediumLabel(t *testing.T) {
+	level, err := sessiondir.ProcessIntegrityLevel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("this process runs at integrity level %#x", level)
+	root := t.TempDir()
+	if err := credential.New(root).Save(service, login()); err != nil {
+		t.Fatal(err)
+	}
+	user := userSID(t)
+	const policy = noReadUp | noWriteUp | noExecuteUp
+	const bothKinds = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE
+	for _, dir := range []string{filepath.Join(root, "cloud"), filepath.Join(root, "cloud", "logins")} {
+		found, sddl := labels(t, dir)
+		if len(found) != 1 {
+			t.Errorf("%s holds %d label entries, want one: %s", dir, len(found), sddl)
+		} else if l := found[0]; l.sid != mediumLevel || l.mask != policy ||
+			l.flags&bothKinds != bothKinds || l.flags&(windows.INHERIT_ONLY_ACE|windows.INHERITED_ACE) != 0 {
+			t.Errorf("%s is labelled %s, policy %#x, flags %#x; want %s, policy %#x, its own, on the directory and inherited by files and folders: %s",
+				dir, l.sid, l.mask, l.flags, mediumLevel, policy, sddl)
+		}
+
+		sd := securityOf(t, dir, windows.DACL_SECURITY_INFORMATION)
+		if control, _, err := sd.Control(); err != nil || control&windows.SE_DACL_PROTECTED == 0 {
+			t.Errorf("%s's DACL inherits from its parent (%v): %s", dir, err, sd)
+		}
+		dacl, _, err := sd.DACL()
+		if err != nil || dacl == nil {
+			t.Errorf("%s has no DACL that grants anything (%v): %s", dir, err, sd)
+			continue
+		}
+		allows := 0
+		for i := range uint32(dacl.AceCount) {
+			var ace *windows.ACCESS_ALLOWED_ACE
+			if err := windows.GetAce(dacl, i, &ace); err != nil {
+				t.Fatalf("reading entry %d of %s's DACL %s: %v", i, dir, sd, err)
+			}
+			if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+				continue
+			}
+			allows++
+			if sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)); !sid.Equals(user) {
+				t.Errorf("%s's DACL grants %s, not only this user %s: %s", dir, sid, user, sd)
+			}
+		}
+		if allows == 0 {
+			t.Errorf("%s's DACL grants nobody: %s", dir, sd)
+		}
+	}
+
+	file := loginPath(root, service)
+	found, sddl := labels(t, file)
+	if len(found) != 1 {
+		t.Fatalf("%s holds %d label entries, want one: %s", file, len(found), sddl)
+	}
+	if l := found[0]; l.sid != mediumLevel || l.mask != policy || l.flags&windows.INHERITED_ACE == 0 {
+		t.Errorf("%s is labelled %s, policy %#x, flags %#x; want %s, policy %#x, inherited: %s",
+			file, l.sid, l.mask, l.flags, mediumLevel, policy, sddl)
+	}
+}
+
+// A save into a directory whose label wouldn't keep a lower-integrity process
+// from reading the new file refuses before it creates anything there: a label
+// below Medium, a Medium one that doesn't deny read-up, and no label at all,
+// which leaves a new file the implicit Medium label, denying write-up alone.
+// Each DACL passes, but denies this user FILE_ADD_FILE, so a save that got as
+// far as creating its temporary file would fail with access denied instead.
+// A process below Medium can't set a label at Medium, so its saves don't
+// check the label, and the test needs a process at Medium or above; on CI it
+// fails rather than skip.
+func TestSaveRefusesADirectoryWithoutANoReadUpLabel(t *testing.T) {
+	level, err := sessiondir.ProcessIntegrityLevel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if level < 0x2000 {
+		reason := fmt.Sprintf("this process runs at integrity level %#x, below Medium, where a save doesn't check the label", level)
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatal(reason)
+		}
+		t.Skip(reason)
+	}
+	const denyAdd = "D:P(D;;0x2;;;%U%)(A;OICI;FA;;;%U%)"
+	for _, c := range destinations() {
+		for _, form := range []struct{ name, label string }{
+			{"low", "S:(ML;OICI;NRNWNX;;;LW)"},
+			{"inherited only without no-read-up", "S:(ML;OICIIO;NW;;;ME)"},
+			{"unlabelled", ""},
+		} {
+			t.Run(c.name+"/"+form.name, func(t *testing.T) {
+				root := t.TempDir()
+				s := credential.New(root)
+				dir := c.dir(root)
+				if form.label == "" {
+					handMadeStore(t, root)
+				} else {
+					c.empty(t, s, root)
+				}
+				before := entryNames(t, dir)
+				withDACL(t, dir, denyAdd)
+				if form.label != "" {
+					setLabel(t, dir, form.label)
+				}
+				found, sddl := labels(t, dir)
+				if form.label == "" {
+					if len(found) != 0 {
+						t.Fatalf("the fixture is wrong: %s carries a label: %s", dir, sddl)
+					}
+					// Whether Windows reports no SACL here, or an empty one,
+					// decides which way the save refuses it.
+					t.Logf("%s's label reads as %q", dir, sddl)
+				} else if len(found) != 1 || found[0].flags&windows.INHERITED_ACE != 0 {
+					t.Fatalf("the fixture is wrong: %s should carry the label %s alone: %s", dir, form.label, sddl)
+				}
+				wantInsecure(t, c.save(s), dir)
+				requireEntries(t, dir, before...)
+			})
+		}
+	}
+}
+
+// handMadeStore makes cloud\ and its package directories under root as the
+// store doesn't: with os.Mkdir, so that they carry no label, and with a DACL
+// on cloud\ granting this user alone.
+func handMadeStore(t *testing.T, root string) {
+	t.Helper()
+	for _, dir := range []string{"cloud", filepath.Join("cloud", "logins"), filepath.Join("cloud", "relays")} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setDACL(t, filepath.Join(root, "cloud"), privateDACL)
 }
 
 // Using existing directories leaves their DACL and label as they were: a

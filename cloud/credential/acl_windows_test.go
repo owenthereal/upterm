@@ -148,6 +148,70 @@ func restoreThroughWriteDAC(path string) (err error) {
 	return nil
 }
 
+// setLabel gives path the mandatory label sddl describes, an "S:(ML;…)"
+// string, in place of the label it has.
+func setLabel(t *testing.T, path, sddl string) {
+	t.Helper()
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		t.Fatalf("parsing %s: %v", sddl, err)
+	}
+	sacl, _, err := sd.SACL()
+	if err != nil || sacl == nil {
+		t.Fatalf("%s holds no label (%v)", sddl, err)
+	}
+	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION, nil, nil, nil, sacl); err != nil {
+		t.Fatalf("giving %s the label %s: %v", path, sddl, err)
+	}
+}
+
+// x/sys/windows exports neither the mandatory label ACE type nor the policy
+// bits that make up its mask.
+const (
+	labelACEType = 0x11
+	noWriteUp    = 0x1
+	noReadUp     = 0x2
+	noExecuteUp  = 0x4
+)
+
+// label is one mandatory label entry: the integrity SID of its level, its
+// policy and its flags.
+type label struct {
+	sid   string
+	mask  windows.ACCESS_MASK
+	flags uint8
+}
+
+// labels are the mandatory label entries on path, in order, and its label as
+// SDDL for a failure message. The levels are read from the SIDs' string form:
+// the SubAuthority accessors fault under -race, as host/sessiondir explains.
+func labels(t *testing.T, path string) (found []label, sddl string) {
+	t.Helper()
+	sd := securityOf(t, path, windows.LABEL_SECURITY_INFORMATION)
+	sacl, _, err := sd.SACL()
+	if errors.Is(err, windows.ERROR_OBJECT_NOT_FOUND) || err == nil && sacl == nil {
+		return nil, sd.String()
+	}
+	if err != nil {
+		t.Fatalf("reading %s's label: %v", path, err)
+	}
+	for i := range uint32(sacl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(sacl, i, &ace); err != nil {
+			t.Fatalf("reading entry %d of %s's label %s: %v", i, path, sd, err)
+		}
+		if ace.Header.AceType != labelACEType {
+			continue
+		}
+		found = append(found, label{
+			sid:   (*windows.SID)(unsafe.Pointer(&ace.SidStart)).String(),
+			mask:  ace.Mask,
+			flags: ace.Header.AceFlags,
+		})
+	}
+	return found, sd.String()
+}
+
 // securityOf is the part si names of path's security descriptor.
 func securityOf(t *testing.T, path string, si windows.SECURITY_INFORMATION) *windows.SECURITY_DESCRIPTOR {
 	t.Helper()
