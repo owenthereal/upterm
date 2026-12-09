@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -465,5 +466,39 @@ func TestStateWritesAreAtomic(t *testing.T) {
 				t.Fatalf("state directory has leftover files: %v, %v", entries, err)
 			}
 		})
+	}
+}
+
+// Saves that race to make a fresh state root and its directories all
+// succeed, each keeping its own record.
+func TestConcurrentFirstSavesAllSucceed(t *testing.T) {
+	const saves = 8
+	s := credential.New(filepath.Join(t.TempDir(), "state"))
+	trust := func(i int) credential.RelayTrust {
+		r := relayTrust()
+		r.ServiceURL = fmt.Sprintf("https://c%d.example", i)
+		return r
+	}
+	start := make(chan struct{})
+	errs := make([]error, saves)
+	var wg sync.WaitGroup
+	for i := range saves {
+		wg.Go(func() {
+			<-start
+			errs[i] = s.SaveRelayTrust(trust(i).ServiceURL, trust(i))
+		})
+	}
+	close(start)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("SaveRelayTrust(%s): %v", trust(i).ServiceURL, err)
+		}
+	}
+	for i := range saves {
+		want := trust(i)
+		if got, err := s.LoadRelayTrust(want.ServiceURL); err != nil || got != want {
+			t.Errorf("LoadRelayTrust(%s) = %+v, %v; want %+v", want.ServiceURL, got, err, want)
+		}
 	}
 }

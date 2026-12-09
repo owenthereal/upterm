@@ -79,17 +79,22 @@ func (s *Store) LockCurrent(ctx context.Context) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.prepareDirs(s.dirs("")); err != nil {
+	dir, err := s.openDirs(true, "cloud")
+	if err != nil {
 		return nil, err
 	}
+	_ = dir.Close()
 	if _, err := s.Current(); err != nil && !errors.Is(err, ErrInvalidLogin) {
 		return nil, err
 	}
 	if info, err := os.Lstat(path); err == nil {
 		if !info.Mode().IsRegular() || info.Size() != 0 || runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
-			return nil, fmt.Errorf("%w: %s", ErrInsecure, path)
+			return nil, insecure(path)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	} else if err := mayCreate(path); err != nil {
+		// There is none yet, so LockFile would create it.
 		return nil, err
 	}
 	return sessiondir.LockFile(ctx, path)
@@ -102,7 +107,7 @@ func (s *Store) Current() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	data, err := readFile(path, s.dirs(""))
+	data, err := s.readState(path, "cloud")
 	if errors.Is(err, ErrNotFound) {
 		return "", nil
 	}
@@ -127,7 +132,7 @@ func (s *Store) SetCurrent(service string) error {
 	if err != nil {
 		return err
 	}
-	return s.writeFile(path, []byte(origin+"\n"), s.dirs(""))
+	return s.writeState(path, []byte(origin+"\n"), "cloud")
 }
 
 // ClearCurrent forgets the current service when it is service.
@@ -144,13 +149,7 @@ func (s *Store) ClearCurrent(service string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := checkFile(path); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return nil
-		}
-		return err
-	}
-	return removeFile(path)
+	return s.removeState(path, "cloud")
 }
 
 // LoadRelayTrust is ErrNotFound when the person authorized none.
@@ -159,7 +158,7 @@ func (s *Store) LoadRelayTrust(service string) (RelayTrust, error) {
 	if err != nil {
 		return RelayTrust{}, err
 	}
-	data, err := readFile(path, s.dirs("relays"))
+	data, err := s.readState(path, "cloud", "relays")
 	if err != nil {
 		return RelayTrust{}, err
 	}
@@ -185,7 +184,7 @@ func (s *Store) SaveRelayTrust(service string, t RelayTrust) error {
 	if err != nil {
 		return ErrInvalidLogin
 	}
-	return s.writeFile(path, append(data, '\n'), s.dirs("relays"))
+	return s.writeState(path, append(data, '\n'), "cloud", "relays")
 }
 
 func (t RelayTrust) valid(origin string) bool {
@@ -220,23 +219,13 @@ func (s *Store) cloudPath(name string) (string, error) {
 	return filepath.Join(s.root, "cloud", name), nil
 }
 
-// dirs are the directories this package owns, outermost first. The state
-// root above them is the user's to place, through a symlink if they like.
-func (s *Store) dirs(directory string) []string {
-	cloud := filepath.Join(s.root, "cloud")
-	if directory == "" {
-		return []string{cloud}
-	}
-	return []string{cloud, filepath.Join(cloud, directory)}
-}
-
 // Load reads the login saved for service: ErrNotFound when there is none.
 func (s *Store) Load(service string) (Login, error) {
 	origin, path, err := s.locate(service, "logins")
 	if err != nil {
 		return Login{}, err
 	}
-	data, err := readFile(path, s.dirs("logins"))
+	data, err := s.readState(path, "cloud", "logins")
 	if err != nil {
 		return Login{}, err
 	}
@@ -247,34 +236,30 @@ func (s *Store) Load(service string) (Login, error) {
 	return p, nil
 }
 
-// readFile applies the login's privacy and size rules to each state file.
-// It reads through a root on the file's directory, which on Windows opens the
-// file so that a save can still replace it meanwhile.
-func readFile(path string, dirs []string) ([]byte, error) {
-	for _, dir := range dirs {
-		if exists, err := checkDir(dir); err != nil || !exists {
-			if err == nil {
-				err = ErrNotFound
-			}
-			return nil, err
-		}
+// readState reads the state file at path, in the package directory names
+// lead to: ErrNotFound when it, or a directory on the way, is absent.
+func (s *Store) readState(path string, names ...string) ([]byte, error) {
+	dir, err := s.openDirs(false, names...)
+	if errors.Is(err, errAbsent) {
+		return nil, ErrNotFound
 	}
-	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, ErrNotFound
-		}
 		return nil, err
 	}
-	defer func() { _ = root.Close() }()
-	f, info, err := openFile(root, path)
+	defer func() { _ = dir.Close() }()
+	return readIn(dir, filepath.Base(path))
+}
+
+// readIn applies the login's privacy and size rules to the state file name in
+// dir, a checked package directory: ErrNotFound when there is none. On
+// Windows it opens the file so that a save can still replace it meanwhile.
+func readIn(dir *os.Root, name string) ([]byte, error) {
+	path := filepath.Join(dir.Name(), name)
+	f, _, err := openFile(dir, path)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	if !info.Mode().IsRegular() || !private(info) {
-		return nil, fmt.Errorf("%w: %s", ErrInsecure, path)
-	}
 	data, err := io.ReadAll(io.LimitReader(f, maxLogin+1))
 	if err != nil {
 		return nil, err
@@ -289,17 +274,23 @@ func readFile(path string, dirs []string) ([]byte, error) {
 // the file between its check and its opening.
 const openAttempts = 10
 
-// openFile opens the state file at path for reading, in root, its directory.
-// A root follows a link that stays inside it, so the name is checked first
-// and the file opened must be the one checked; when a save replaced it in
-// between, openFile starts over.
+// openFile opens the state file at path for reading, in root, its directory,
+// and checks it is private before the caller reads a byte. A root follows a
+// link that stays inside it, so the name is looked up first and the file
+// opened must be the one looked up; when a save replaced it in between,
+// openFile starts over.
 func openFile(root *os.Root, path string) (*os.File, fs.FileInfo, error) {
 	name := filepath.Base(path)
 	for attempt := 1; ; attempt++ {
-		info, err := root.Lstat(name)
-		checked, err := privateFile(path, info, inDir(root.Name(), err))
+		looked, err := root.Lstat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, ErrNotFound
+		}
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, inspecting(path, inDir(root.Name(), err))
+		}
+		if !looked.Mode().IsRegular() {
+			return nil, nil, insecure(path)
 		}
 		f, err := root.Open(name)
 		if err != nil {
@@ -307,19 +298,27 @@ func openFile(root *os.Root, path string) (*os.File, fs.FileInfo, error) {
 				return nil, nil, ErrNotFound
 			}
 			// Most likely a link leading out of the directory, put in its
-			// place since the check.
-			return nil, nil, fmt.Errorf("%w: %s", ErrInsecure, path)
+			// place since the look-up.
+			return nil, nil, insecure(path)
 		}
 		opened, err := f.Stat()
-		if err == nil && os.SameFile(checked, opened) {
-			return f, opened, nil
+		if err == nil && os.SameFile(looked, opened) {
+			ok, err := privateHandle(f, opened, false)
+			if err == nil && ok {
+				return f, opened, nil
+			}
+			_ = f.Close()
+			if err != nil {
+				return nil, nil, inspecting(path, err)
+			}
+			return nil, nil, insecure(path)
 		}
 		_ = f.Close()
 		if err != nil {
 			return nil, nil, err
 		}
 		if attempt == openAttempts {
-			return nil, nil, fmt.Errorf("%w: %s", ErrInsecure, path)
+			return nil, nil, insecure(path)
 		}
 	}
 }
@@ -366,35 +365,54 @@ func (s *Store) Save(service string, p Login) error {
 		return ErrInvalidLogin
 	}
 	data = append(data, '\n')
-	return s.writeFile(path, data, s.dirs("logins"))
+	return s.writeState(path, data, "cloud", "logins")
 }
 
-// writeFile uses the same private directories and atomic replacement for all
-// state, so a reader finds either the old file or the new file, whole. It
-// replaces through a root on the file's directory, which on Windows renames
-// with POSIX semantics: readers of the old file keep it, and the name moves
-// to the new one.
-func (s *Store) writeFile(path string, data []byte, dirs []string) error {
-	if err := s.prepareDirs(dirs); err != nil {
-		return err
-	}
-	if _, err := checkFile(path); err != nil && !errors.Is(err, ErrNotFound) {
-		return err
-	}
-	root, err := os.OpenRoot(filepath.Dir(path))
+// writeState replaces the state file at path, in the package directory names
+// lead to, creating what is missing on the way.
+func (s *Store) writeState(path string, data []byte, names ...string) error {
+	dir, err := s.openDirs(true, names...)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = root.Close() }()
+	defer func() { _ = dir.Close() }()
+	return replaceIn(dir, filepath.Base(path), data)
+}
+
+// replaceIn uses the same atomic replacement for all state, so a reader finds
+// either the old file or the new file, whole. Everything it does is through
+// dir, a checked package directory, which on Windows renames with POSIX
+// semantics: readers of the old file keep it, and the name moves to the new
+// one. Whatever would make the new file reachable by anyone else is refused
+// before the temporary file exists.
+func replaceIn(dir *os.Root, name string, data []byte) error {
+	d, err := dir.Open(".")
+	if err != nil {
+		return inspecting(dir.Name(), inDir(dir.Name(), err))
+	}
+	labelled, err := passesLabel(d)
+	_ = d.Close()
+	if err != nil {
+		return inspecting(dir.Name(), err)
+	}
+	if !labelled {
+		return insecure(dir.Name())
+	}
+	if err := checkIn(dir, name); err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	if err := mayCreate(filepath.Join(dir.Name(), name)); err != nil {
+		return err
+	}
 
 	random := make([]byte, 8)
 	if _, err := rand.Read(random); err != nil {
 		return err
 	}
 	tmp := "." + hex.EncodeToString(random) + ".tmp"
-	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return inDir(root.Name(), err)
+		return inDir(dir.Name(), err)
 	}
 	_, err = f.Write(data)
 	if err == nil {
@@ -404,24 +422,12 @@ func (s *Store) writeFile(path string, data []byte, dirs []string) error {
 		err = closeErr
 	}
 	if err == nil {
-		err = inDir(root.Name(), heldfile.Retry(func() error { return root.Rename(tmp, filepath.Base(path)) }))
+		err = inDir(dir.Name(), heldfile.Retry(func() error { return dir.Rename(tmp, name) }))
 	}
 	if err != nil {
 		// A virus scan may be holding the new temporary file too.
-		_ = heldfile.Retry(func() error { return root.Remove(tmp) })
+		_ = heldfile.Retry(func() error { return dir.Remove(tmp) })
 		return err
-	}
-	return nil
-}
-
-func (s *Store) prepareDirs(dirs []string) error {
-	if err := os.MkdirAll(s.root, 0o700); err != nil {
-		return err
-	}
-	for _, dir := range dirs {
-		if err := makeDir(dir); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -432,28 +438,35 @@ func (s *Store) Delete(service string) error {
 	if err != nil {
 		return err
 	}
-	for _, dir := range s.dirs("logins") {
-		if exists, err := checkDir(dir); err != nil || !exists {
-			return err
-		}
+	return s.removeState(path, "cloud", "logins")
+}
+
+// removeState removes the state file at path, in the package directory names
+// lead to. Its being absent, or a directory on the way, is not an error, and
+// creates nothing.
+func (s *Store) removeState(path string, names ...string) error {
+	dir, err := s.openDirs(false, names...)
+	if errors.Is(err, errAbsent) {
+		return nil
 	}
-	if _, err := checkFile(path); err != nil {
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	return removeIn(dir, filepath.Base(path))
+}
+
+// removeIn removes the state file name from dir, a checked package
+// directory, as replaceIn replaces it, once checkIn accepts it. Its being gone
+// already is not an error.
+func removeIn(dir *os.Root, name string) error {
+	if err := checkIn(dir, name); err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return nil
 		}
 		return err
 	}
-	return removeFile(path)
-}
-
-// removeFile removes the state file at path through a root on its directory,
-// as writeFile replaces it. Its being gone already is not an error.
-func removeFile(path string) error {
-	root, err := os.OpenRoot(filepath.Dir(path))
-	if err == nil {
-		defer func() { _ = root.Close() }()
-		err = inDir(root.Name(), heldfile.Retry(func() error { return root.Remove(filepath.Base(path)) }))
-	}
+	err := inDir(dir.Name(), heldfile.Retry(func() error { return dir.Remove(name) }))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -473,62 +486,158 @@ func inDir(dir string, err error) error {
 	return err
 }
 
-// checkDir reports whether dir exists, as a directory private to this user
-// and not a symlink.
-func checkDir(dir string) (bool, error) {
-	info, err := os.Lstat(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if info.Mode().Type() != fs.ModeDir || !private(info) {
-		return true, fmt.Errorf("%w: %s", ErrInsecure, dir)
-	}
-	return true, nil
-}
+// errAbsent is the walk finding no state root or package directory where one
+// would be. Each public method turns it into its own answer for state that
+// isn't there, so none returns it.
+var errAbsent = errors.New("no such state directory")
 
-// checkFile is checkDir for the login itself: ErrNotFound when it is
-// absent, ErrInsecure when it is anything but a private regular file.
-func checkFile(path string) (fs.FileInfo, error) {
-	info, err := os.Lstat(path)
-	return privateFile(path, info, err)
-}
-
-// privateFile is checkFile's rule for path, given what an Lstat of it said.
-func privateFile(path string, info fs.FileInfo, err error) (fs.FileInfo, error) {
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, ErrNotFound
+// openDirs opens the package directory that names lead to, outermost first,
+// each looked up and opened through its parent and checked as opened. The
+// state root above them is opened by path: it is the user's to place, through
+// a symlink if they like, and is not checked. With create, what is missing is
+// made, private from the start; without it, anything missing is errAbsent.
+// The caller closes the directory returned.
+func (s *Store) openDirs(create bool, names ...string) (*os.Root, error) {
+	if create {
+		if _, err := os.Stat(s.root); errors.Is(err, fs.ErrNotExist) {
+			if err := mayCreate(s.root); err != nil {
+				return nil, err
+			}
+		}
+		if err := os.MkdirAll(s.root, 0o700); err != nil {
+			return nil, err
+		}
 	}
+	dir, err := os.OpenRoot(s.root)
 	if err != nil {
+		if !create && errors.Is(err, fs.ErrNotExist) {
+			return nil, errAbsent
+		}
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || !private(info) {
-		return nil, fmt.Errorf("%w: %s", ErrInsecure, path)
+	for _, name := range names {
+		next, err := openDir(dir, name, create)
+		_ = dir.Close()
+		if err != nil {
+			return nil, err
+		}
+		dir = next
 	}
-	return info, nil
+	return dir, nil
 }
 
-// makeDir creates dir 0700, or accepts it when it is already private, and
-// then secures it as the platform requires. A directory it created and could
-// not secure is removed rather than left looking usable.
-func makeDir(dir string) error {
-	created := true
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		if !errors.Is(err, fs.ErrExist) {
-			return err
+// openDir opens the package directory name in parent, without following a
+// link, and checks the directory it opened. With create, a missing one is
+// made private from the start. It never removes a directory: after a
+// mismatch, the name may hold someone else's.
+func openDir(parent *os.Root, name string, create bool) (*os.Root, error) {
+	path := filepath.Join(parent.Name(), name)
+	looked, err := parent.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		if !create {
+			return nil, errAbsent
 		}
-		created = false
-		if _, err := checkDir(dir); err != nil {
-			return err
+		if err := mayCreate(path); err != nil {
+			return nil, err
 		}
+		// Another process may have made it meanwhile. Either way, what is
+		// there now is what gets checked.
+		if err := mkdirPrivate(parent, name); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, inDir(parent.Name(), err)
+		}
+		looked, err = parent.Lstat(name)
 	}
-	if err := secureDir(dir); err != nil {
-		if created {
-			_ = os.Remove(dir)
-		}
-		return err
+	if err != nil {
+		return nil, inspecting(path, inDir(parent.Name(), err))
+	}
+	if looked.Mode().Type() != fs.ModeDir {
+		return nil, insecure(path)
+	}
+	dir, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, inspecting(path, inDir(parent.Name(), err))
+	}
+	if err := checkOpenedDir(path, looked, dir); err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	return dir, nil
+}
+
+// checkOpenedDir checks dir, opened as path, where the look-up found looked.
+// A root follows a link that stays inside it, so the directory opened must be
+// the one looked up; then it must be private, judged through a handle to it.
+func checkOpenedDir(path string, looked fs.FileInfo, dir *os.Root) error {
+	info, err := dir.Stat(".")
+	if err != nil {
+		return inspecting(path, inDir(dir.Name(), err))
+	}
+	if !os.SameFile(looked, info) {
+		return insecure(path)
+	}
+	f, err := dir.Open(".")
+	if err != nil {
+		return inspecting(path, inDir(dir.Name(), err))
+	}
+	defer func() { _ = f.Close() }()
+	ok, err := privateHandle(f, info, true)
+	if err != nil {
+		return inspecting(path, err)
+	}
+	if !ok {
+		return insecure(path)
 	}
 	return nil
+}
+
+// checkIn checks the state file name in dir, a checked package directory,
+// without opening it for its data, so a private file this user can't read can
+// still be replaced or removed: ErrNotFound when there is none, ErrInsecure
+// when it is anything but a private regular file.
+func checkIn(dir *os.Root, name string) error {
+	path := filepath.Join(dir.Name(), name)
+	looked, err := dir.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return inspecting(path, inDir(dir.Name(), err))
+	}
+	if !looked.Mode().IsRegular() {
+		return insecure(path)
+	}
+	ok, err := privateEntry(dir, name, looked)
+	if err != nil {
+		return inspecting(path, err)
+	}
+	if !ok {
+		return insecure(path)
+	}
+	return nil
+}
+
+// mayCreate refuses to create path unless what this process creates gets an
+// owner it trusts.
+func mayCreate(path string) error {
+	ok, err := creatorTrusted()
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return insecure(path)
+	}
+	return nil
+}
+
+// insecure is ErrInsecure for the object at path.
+func insecure(path string) error { return fmt.Errorf("%w: %s", ErrInsecure, path) }
+
+// inspecting is err from looking at, or opening to look at, the object at
+// path. An object this user isn't allowed to inspect is refused as one other
+// users can reach would be; any other error is unchanged.
+func inspecting(path string, err error) error {
+	if errors.Is(err, fs.ErrPermission) {
+		return insecure(path)
+	}
+	return err
 }
