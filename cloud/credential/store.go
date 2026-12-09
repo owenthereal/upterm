@@ -593,24 +593,19 @@ func checkOpenedDir(path string, looked fs.FileInfo, dir *os.Root) error {
 // checkIn checks the state file name in dir, a checked package directory,
 // without opening it for its data, so a private file this user can't read can
 // still be replaced or removed: ErrNotFound when there is none, ErrInsecure
-// when it is anything but a private regular file.
+// when it is anything but a private regular file. The look-up itself is
+// privateEntry's, since how to look a name up without reading it differs by
+// platform.
 func checkIn(dir *os.Root, name string) error {
 	path := filepath.Join(dir.Name(), name)
-	looked, err := dir.Lstat(name)
+	looked, private, err := privateEntry(dir, name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return inspecting(path, inDir(dir.Name(), err))
 	}
-	if !looked.Mode().IsRegular() {
-		return insecure(path)
-	}
-	ok, err := privateEntry(dir, name, looked)
-	if err != nil {
-		return inspecting(path, err)
-	}
-	if !ok {
+	if !private || !looked.Mode().IsRegular() {
 		return insecure(path)
 	}
 	return nil

@@ -15,8 +15,16 @@ import (
 // files inherit, is the boundary.
 func privateHandle(*os.File, fs.FileInfo, bool) (bool, error) { return true, nil }
 
-// privateEntry defers to the directory, as privateHandle does.
-func privateEntry(*os.Root, string, fs.FileInfo) (bool, error) { return true, nil }
+// privateEntry looks name up in dir, without following a link, and defers to
+// the directory, as privateHandle does. Go's Windows Root.Lstat opens the file
+// for reading, so a file this user can't read fails the look-up.
+func privateEntry(dir *os.Root, name string) (fs.FileInfo, bool, error) {
+	looked, err := dir.Lstat(name)
+	if err != nil {
+		return nil, false, err
+	}
+	return looked, true, nil
+}
 
 // passesLabel accepts every directory: the label mkdirPrivate sets is the one
 // the directory's files inherit.

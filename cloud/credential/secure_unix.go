@@ -16,10 +16,16 @@ func privateHandle(_ *os.File, info fs.FileInfo, _ bool) (bool, error) {
 	return ok && int(st.Uid) == os.Geteuid() && info.Mode().Perm()&0o077 == 0, nil
 }
 
-// privateEntry is privateHandle's rule for name in dir, applied to looked, its
-// Lstat, without opening it.
-func privateEntry(_ *os.Root, _ string, looked fs.FileInfo) (bool, error) {
-	return privateHandle(nil, looked, false)
+// privateEntry looks name up in dir, without following a link or opening it
+// for its data, and applies privateHandle's rule to what it found. An Lstat
+// here never opens the file.
+func privateEntry(dir *os.Root, name string) (looked fs.FileInfo, private bool, err error) {
+	looked, err = dir.Lstat(name)
+	if err != nil {
+		return nil, false, err
+	}
+	private, _ = privateHandle(nil, looked, false)
+	return looked, private, nil
 }
 
 // mkdirPrivate creates name in parent 0700: private from the start.
