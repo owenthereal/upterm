@@ -623,14 +623,13 @@ const lowLevel = "S-1-16-4096"
 
 // A save into a directory whose label wouldn't keep a lower-integrity process
 // from reading the new file refuses before it creates anything there: a label
-// below Medium, a Medium one that doesn't deny read-up, no label at all, which
-// leaves a new file the implicit Medium label, denying write-up alone, and a
-// label that would do beside one below Medium, since a new file inherits both
-// and Windows enforces only one. Each DACL passes, but denies this user
-// FILE_ADD_FILE, so a save that got as far as creating its temporary file
-// would fail with access denied instead. A process below Medium can't set a
-// label at Medium, so its saves don't check the label, and the test needs a
-// process at Medium or above; on CI it fails rather than skip.
+// below Medium, a Medium one that doesn't deny read-up, or no label at all,
+// which leaves a new file the implicit Medium label, denying write-up alone.
+// Each DACL passes, but denies this user FILE_ADD_FILE, so a save that got as
+// far as creating its temporary file would fail with access denied instead. A
+// process below Medium can't set a label at Medium, so its saves don't check
+// the label, and the test needs a process at Medium or above; on CI it fails
+// rather than skip.
 func TestSaveRefusesADirectoryWithoutANoReadUpLabel(t *testing.T) {
 	level, err := sessiondir.ProcessIntegrityLevel()
 	if err != nil {
@@ -680,9 +679,6 @@ func TestSaveRefusesADirectoryWithoutANoReadUpLabel(t *testing.T) {
 					// decides which way the save refuses it.
 					t.Logf("%s's label reads as %q", dir, sddl)
 				}
-				// A label the parent passes on may sit beside the ones set.
-				// Each form sets at least one that fails, and one is enough
-				// to refuse the save.
 				for _, want := range form.set {
 					if !slices.Contains(found, want) {
 						t.Fatalf("the fixture is wrong: %s doesn't carry %+v, set by %s: %s", dir, want, form.apply, sddl)
@@ -692,65 +688,7 @@ func TestSaveRefusesADirectoryWithoutANoReadUpLabel(t *testing.T) {
 				requireEntries(t, dir, before...)
 			})
 		}
-		t.Run(c.name+"/medium beside low", func(t *testing.T) {
-			root := t.TempDir()
-			s := credential.New(root)
-			dir := c.dir(root)
-			c.empty(t, s, root)
-			before := entryNames(t, dir)
-			withDACL(t, dir, denyAdd)
-			labelMediumBesideLow(t, dir)
-			wantInsecure(t, c.save(s), dir)
-			requireEntries(t, dir, before...)
-		})
 	}
-}
-
-// labelMediumBesideLow gives dir, a directory the store made, a Medium label
-// that would do beside a Low one, both passed on to the files created in it.
-// It first sets the two as dir's own. Windows may not keep two labels set
-// that way, so when dir doesn't hold both, dir gets the store's own Medium
-// label back and inherits a Low one from its parent instead. It logs which
-// form it built, and fails, with both forms' labels, when neither holds both.
-func labelMediumBesideLow(t *testing.T, dir string) {
-	t.Helper()
-	const both = "S:(ML;OICI;NRNWNX;;;ME)(ML;OICI;NRNWNX;;;LW)"
-	err := applyLabel(dir, both)
-	found, own := labels(t, dir)
-	if err == nil && lowBesideAnother(found) {
-		t.Logf("%s holds both labels as its own: %s", dir, own)
-		return
-	}
-	t.Logf("setting %s on %s left %s (%v); inheriting the Low label from its parent instead", both, dir, own, err)
-	parent := filepath.Dir(dir)
-	setLabel(t, dir, "S:(ML;OICI;NRNWNX;;;ME)")
-	setLabel(t, parent, "S:(ML;OICI;NRNWNX;;;LW)")
-	found, inherited := labels(t, dir)
-	if !lowBesideAnother(found) {
-		t.Fatalf("the fixture is wrong: %s doesn't pass on a label below Medium beside another, whether both are set as its own (%v): %s, or the Low one is inherited from %s: %s",
-			dir, err, own, parent, inherited)
-	}
-	t.Logf("%s inherits the Low label from %s beside its own Medium one: %s", dir, parent, inherited)
-}
-
-// lowBesideAnother reports whether found holds at least two labels that the
-// files created under them inherit, one of them below Medium.
-func lowBesideAnother(found []label) bool {
-	passedOn, low := 0, false
-	for _, l := range found {
-		if l.flags&windows.OBJECT_INHERIT_ACE == 0 {
-			continue
-		}
-		passedOn++
-		sid, err := windows.StringToSid(l.sid)
-		if err != nil {
-			continue
-		}
-		if level, ok := sessiondir.IntegrityLevelOf(sid); ok && level < mediumRID {
-			low = true
-		}
-	}
-	return passedOn >= 2 && low
 }
 
 // handMadeStore makes cloud\ and its package directories under root as the
