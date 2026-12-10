@@ -259,16 +259,18 @@ func wantInsecure(t *testing.T, err error, path string) {
 
 // withoutBackupPrivileges runs the rest of the calling test, its cleanups
 // included, with SeBackupPrivilege and SeRestorePrivilege disabled in this
-// process's token. With either enabled, opens for backup, as Go's read-only
-// opens and security lookups make, bypass the DACL a test sets. It changes the
-// process's token rather than one thread's, because subtests, and the
-// operations wantRefused runs in them, run on goroutines of their own, on
-// other threads. That is safe only because no other test runs meanwhile:
-// callers and their subtests must not call t.Parallel, and the parallel
-// subtests elsewhere in this package finish before their own top-level test
-// returns. Call it before registering the cleanups that restore access, so
-// that they run first, still without the privileges. Its own cleanup enables
-// again whichever of them were enabled before.
+// process's token. With SeBackupPrivilege enabled, opens for backup, as Go's
+// read-only opens and security lookups make, bypass the DACL a test sets for
+// reading; with SeRestorePrivilege enabled, they bypass it for writing and
+// deleting. It changes the process's token rather than one thread's, because
+// subtests, and the operations wantRefused runs in them, run on goroutines of
+// their own, which may run on other threads. That is safe only because no
+// other test runs meanwhile: callers and their subtests must not call
+// t.Parallel, and the parallel subtests elsewhere in this package finish
+// before their own top-level test returns. Call it before registering the
+// cleanups that restore access, so that they run first, still without the
+// privileges. Its own cleanup enables again whichever of them were enabled
+// before.
 func withoutBackupPrivileges(t *testing.T) {
 	t.Helper()
 	var token windows.Token
@@ -408,7 +410,7 @@ func privilegeEnabled(token windows.Token, luid windows.LUID) (bool, error) {
 			break
 		}
 		if !errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) || int(n) <= len(buf)*8 {
-			return false, fmt.Errorf("reading this thread's privileges: %w", err)
+			return false, fmt.Errorf("reading the token's privileges: %w", err)
 		}
 		buf = make([]uint64, (int(n)+7)/8)
 	}
