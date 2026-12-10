@@ -258,66 +258,71 @@ func wantInsecure(t *testing.T, err error, path string) {
 }
 
 // withoutBackupPrivileges runs the rest of the calling test, its cleanups
-// included, with SeBackupPrivilege and SeRestorePrivilege disabled, in an
-// impersonation token on one locked OS thread. With either enabled, opens for
-// backup, as Go's read-only opens and security lookups make, bypass the DACL a
-// test sets. Call it before registering the cleanups that restore access, so
-// that they run first, still impersonating. The thread reverts to the
-// process's token before it is unlocked.
+// included, with SeBackupPrivilege and SeRestorePrivilege disabled in this
+// process's token. With either enabled, opens for backup, as Go's read-only
+// opens and security lookups make, bypass the DACL a test sets. It changes the
+// process's token rather than one thread's, because subtests, and the
+// operations wantRefused runs in them, run on goroutines of their own, on
+// other threads. That is safe only because no other test runs meanwhile:
+// callers and their subtests must not call t.Parallel, and the parallel
+// subtests elsewhere in this package finish before their own top-level test
+// returns. Call it before registering the cleanups that restore access, so
+// that they run first, still without the privileges. Its own cleanup enables
+// again whichever of them were enabled before.
 func withoutBackupPrivileges(t *testing.T) {
 	t.Helper()
-	runtime.LockOSThread()
-	if err := windows.ImpersonateSelf(windows.SecurityImpersonation); err != nil {
-		runtime.UnlockOSThread()
-		t.Fatalf("impersonating this process: %v", err)
-	}
-	revert := func() {
-		if err := windows.RevertToSelf(); err != nil {
-			// The thread may still be impersonating: leave it locked, so that
-			// it ends with this goroutine rather than serve another.
-			t.Errorf("reverting to this process's token: %v", err)
-			return
-		}
-		runtime.UnlockOSThread()
-	}
-	fail := func(format string, args ...any) {
-		t.Helper()
-		revert()
-		t.Fatalf(format, args...)
-	}
 	var token windows.Token
-	if err := windows.OpenThreadToken(windows.CurrentThread(), windows.TOKEN_QUERY|windows.TOKEN_ADJUST_PRIVILEGES, false, &token); err != nil {
-		fail("opening this thread's token: %v", err)
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY|windows.TOKEN_ADJUST_PRIVILEGES, &token); err != nil {
+		t.Fatalf("opening this process's token: %v", err)
 	}
-	defer func() {
-		if err := token.Close(); err != nil {
-			t.Errorf("closing this thread's token: %v", err)
+	// wasEnabled are the privileges disabled here that were enabled before.
+	type privilegeID struct {
+		name string
+		luid windows.LUID
+	}
+	var wasEnabled []privilegeID
+	t.Cleanup(func() {
+		for _, p := range wasEnabled {
+			enable := windows.Tokenprivileges{PrivilegeCount: 1}
+			enable.Privileges[0] = windows.LUIDAndAttributes{Luid: p.luid, Attributes: windows.SE_PRIVILEGE_ENABLED}
+			if err := windows.AdjustTokenPrivileges(token, false, &enable, 0, nil, nil); err != nil {
+				t.Errorf("enabling %s again: %v", p.name, err)
+				continue
+			}
+			if enabled, err := privilegeEnabled(token, p.luid); err != nil || !enabled {
+				t.Errorf("%s is still disabled (%t, %v) after enabling it again", p.name, enabled, err)
+			}
 		}
-	}()
+		if err := token.Close(); err != nil {
+			t.Errorf("closing this process's token: %v", err)
+		}
+	})
 	for _, privilege := range []string{"SeBackupPrivilege", "SeRestorePrivilege"} {
 		name, err := windows.UTF16PtrFromString(privilege)
 		if err != nil {
-			fail("%s: %v", privilege, err)
+			t.Fatalf("%s: %v", privilege, err)
 		}
 		var luid windows.LUID
 		if err := windows.LookupPrivilegeValue(nil, name, &luid); err != nil {
-			fail("looking up %s: %v", privilege, err)
+			t.Fatalf("looking up %s: %v", privilege, err)
 		}
 		enabled, err := privilegeEnabled(token, luid)
 		if err != nil {
-			fail("reading whether %s is enabled: %v", privilege, err)
+			t.Fatalf("reading whether %s is enabled: %v", privilege, err)
 		}
-		t.Logf("this token had %s enabled: %t", privilege, enabled)
+		t.Logf("this process's token had %s enabled: %t", privilege, enabled)
+		if enabled {
+			wasEnabled = append(wasEnabled, privilegeID{privilege, luid})
+		}
 		disable := windows.Tokenprivileges{PrivilegeCount: 1}
 		disable.Privileges[0] = windows.LUIDAndAttributes{Luid: luid, Attributes: 0}
 		if err := windows.AdjustTokenPrivileges(token, false, &disable, 0, nil, nil); err != nil {
-			fail("disabling %s: %v", privilege, err)
+			t.Fatalf("disabling %s: %v", privilege, err)
 		}
 		if enabled, err := privilegeEnabled(token, luid); err != nil || enabled {
-			fail("%s is still enabled (%t, %v) after disabling it", privilege, enabled, err)
+			t.Fatalf("%s is still enabled (%t, %v) after disabling it", privilege, enabled, err)
 		}
 	}
-	t.Cleanup(revert)
 }
 
 // setOwner makes owner own path, through SeRestorePrivilege, which lets a
