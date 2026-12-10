@@ -333,8 +333,10 @@ func TestStateGrantingSomeoneElseIsRefused(t *testing.T) {
 
 // A login this user may do anything to but read is still replaced by a save
 // and removed by a delete: neither needs to read it, nor to open it in a way
-// that would.
+// that would. The test runs without the backup and restore privileges, since
+// with them enabled, opens for backup bypass the DACL the test sets.
 func TestSaveAndDeleteHandleAnUnreadablePrivateLogin(t *testing.T) {
+	withoutBackupPrivileges(t)
 	const unreadable = "D:P(A;;0x1F01FE;;;%U%)" // every right but FILE_READ_DATA
 	root := t.TempDir()
 	s := credential.New(root)
@@ -368,11 +370,14 @@ func TestSaveAndDeleteHandleAnUnreadablePrivateLogin(t *testing.T) {
 // with a raw access-denied error, whether that is the file or a directory on
 // its way. The DACL denies READ_CONTROL to this user and to Administrators,
 // and the OWNER RIGHTS entry takes away the owner's implicit READ_CONTROL,
-// leaving it the WRITE_DAC the cleanup restores access with.
+// leaving it the WRITE_DAC the cleanup restores access with. The test runs
+// without the backup and restore privileges, since with them enabled, opens
+// for backup bypass the DACL the test sets.
 func TestStateWhoseSecurityCannotBeReadIsRefused(t *testing.T) {
 	k := loginKind()
 	for _, o := range k.objects() {
 		t.Run(o.name, func(t *testing.T) {
+			withoutBackupPrivileges(t)
 			root, s := k.saved(t)
 			file, object := k.file(root), o.path(root)
 			original := contents(t, file)

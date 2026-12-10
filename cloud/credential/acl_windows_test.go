@@ -257,6 +257,69 @@ func wantInsecure(t *testing.T, err error, path string) {
 	}
 }
 
+// withoutBackupPrivileges runs the rest of the calling test, its cleanups
+// included, with SeBackupPrivilege and SeRestorePrivilege disabled, in an
+// impersonation token on one locked OS thread. With either enabled, opens for
+// backup, as Go's read-only opens and security lookups make, bypass the DACL a
+// test sets. Call it before registering the cleanups that restore access, so
+// that they run first, still impersonating. The thread reverts to the
+// process's token before it is unlocked.
+func withoutBackupPrivileges(t *testing.T) {
+	t.Helper()
+	runtime.LockOSThread()
+	if err := windows.ImpersonateSelf(windows.SecurityImpersonation); err != nil {
+		runtime.UnlockOSThread()
+		t.Fatalf("impersonating this process: %v", err)
+	}
+	revert := func() {
+		if err := windows.RevertToSelf(); err != nil {
+			// The thread may still be impersonating: leave it locked, so that
+			// it ends with this goroutine rather than serve another.
+			t.Errorf("reverting to this process's token: %v", err)
+			return
+		}
+		runtime.UnlockOSThread()
+	}
+	fail := func(format string, args ...any) {
+		t.Helper()
+		revert()
+		t.Fatalf(format, args...)
+	}
+	var token windows.Token
+	if err := windows.OpenThreadToken(windows.CurrentThread(), windows.TOKEN_QUERY|windows.TOKEN_ADJUST_PRIVILEGES, false, &token); err != nil {
+		fail("opening this thread's token: %v", err)
+	}
+	defer func() {
+		if err := token.Close(); err != nil {
+			t.Errorf("closing this thread's token: %v", err)
+		}
+	}()
+	for _, privilege := range []string{"SeBackupPrivilege", "SeRestorePrivilege"} {
+		name, err := windows.UTF16PtrFromString(privilege)
+		if err != nil {
+			fail("%s: %v", privilege, err)
+		}
+		var luid windows.LUID
+		if err := windows.LookupPrivilegeValue(nil, name, &luid); err != nil {
+			fail("looking up %s: %v", privilege, err)
+		}
+		enabled, err := privilegeEnabled(token, luid)
+		if err != nil {
+			fail("reading whether %s is enabled: %v", privilege, err)
+		}
+		t.Logf("this token had %s enabled: %t", privilege, enabled)
+		disable := windows.Tokenprivileges{PrivilegeCount: 1}
+		disable.Privileges[0] = windows.LUIDAndAttributes{Luid: luid, Attributes: 0}
+		if err := windows.AdjustTokenPrivileges(token, false, &disable, 0, nil, nil); err != nil {
+			fail("disabling %s: %v", privilege, err)
+		}
+		if enabled, err := privilegeEnabled(token, luid); err != nil || enabled {
+			fail("%s is still enabled (%t, %v) after disabling it", privilege, enabled, err)
+		}
+	}
+	t.Cleanup(revert)
+}
+
 // setOwner makes owner own path, through SeRestorePrivilege, which lets a
 // token assign any owner. With that privilege enabled, opens for backup also
 // bypass DACLs, so it is enabled only in an impersonation token on one locked
