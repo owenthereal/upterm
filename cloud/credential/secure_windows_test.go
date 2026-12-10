@@ -224,7 +224,12 @@ func defaultOwner(t *testing.T) *windows.SID {
 	if err != nil {
 		t.Fatalf("reading this process's default owner: %v", err)
 	}
-	return *(**windows.SID)(unsafe.Pointer(&buf[0]))
+	// The SID lies in buf, which may not outlive this call.
+	owner, err := (*(**windows.SID)(unsafe.Pointer(&buf[0]))).Copy()
+	if err != nil {
+		t.Fatalf("copying this process's default owner: %v", err)
+	}
+	return owner
 }
 
 // State the store saved passes its own rule: every kind reads back what was
