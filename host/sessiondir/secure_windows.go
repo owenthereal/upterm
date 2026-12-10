@@ -102,6 +102,18 @@ func secureSessionDir(path string) error {
 	return nil
 }
 
+// ProcessIntegrityLevel is this process's integrity level, read the way
+// session directories are labelled: the RID of its token's integrity SID.
+func ProcessIntegrityLevel() (uint32, error) {
+	return tokenIntegrityRID(windows.GetCurrentProcessToken())
+}
+
+// IntegrityLevelOf is the level sid names, when it is a mandatory label SID,
+// such as the one in a label ACE.
+func IntegrityLevelOf(sid *windows.SID) (uint32, bool) {
+	return integrityRIDFromSID(sid.String())
+}
+
 // tokenIntegrityRID returns the RID of a token's integrity level — 0x1000
 // low, 0x2000 medium, 0x3000 high, 0x4000 system — which is the level carried
 // by the SID in its TOKEN_MANDATORY_LABEL.

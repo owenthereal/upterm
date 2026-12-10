@@ -43,3 +43,85 @@ func TestSaveErrorNamesTheFullPath(t *testing.T) {
 		t.Fatalf("Save = %v; want a permission error", err)
 	}
 }
+
+// A package directory this user can't open is refused as insecure, as one
+// another user owns would be, and nothing in it is read, replaced or removed.
+func TestStateRefusesADirectoryItCannotOpen(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permissions")
+	}
+	for _, target := range []string{"logins", "cloud"} {
+		t.Run(target, func(t *testing.T) {
+			root := t.TempDir()
+			s := credential.New(root)
+			if err := s.Save(service, login()); err != nil {
+				t.Fatal(err)
+			}
+			path := loginPath(root, service)
+			dir := map[string]string{"logins": filepath.Dir(path), "cloud": filepath.Join(root, "cloud")}[target]
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Write and search, but no read: the directory can't be opened.
+			if err := os.Chmod(dir, 0o300); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+			next := login()
+			next.LoginID = otherID
+			want := credential.ErrInsecure.Error() + ": " + dir
+			for _, op := range []struct {
+				name string
+				run  func() error
+			}{
+				{"Load", func() error { _, err := s.Load(service); return err }},
+				{"Save", func() error { return s.Save(service, next) }},
+				{"Delete", func() error { return s.Delete(service) }},
+			} {
+				if err := op.run(); !errors.Is(err, credential.ErrInsecure) || err.Error() != want {
+					t.Errorf("%s = %v; want %q", op.name, err, want)
+				}
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != string(original) {
+				t.Fatalf("login = %q, %v; want it unchanged, %q", data, err, original)
+			}
+		})
+	}
+}
+
+// A login only this user may write, but not read, is still replaced by a
+// save and removed by a delete: neither needs to read it.
+func TestSaveAndDeleteHandleAnUnreadablePrivateLogin(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file permissions")
+	}
+	root := t.TempDir()
+	s := credential.New(root)
+	if err := s.Save(service, login()); err != nil {
+		t.Fatal(err)
+	}
+	path := loginPath(root, service)
+	if err := os.Chmod(path, 0o200); err != nil {
+		t.Fatal(err)
+	}
+	next := login()
+	next.LoginID = otherID
+	if err := s.Save(service, next); err != nil {
+		t.Fatalf("Save over a login this user can't read: %v", err)
+	}
+	if got, err := s.Load(service); err != nil || got != next {
+		t.Fatalf("Load = %+v, %v; want %+v", got, err, next)
+	}
+
+	if err := os.Chmod(path, 0o200); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(service); err != nil {
+		t.Fatalf("Delete of a login this user can't read: %v", err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the login remains: %v", err)
+	}
+}

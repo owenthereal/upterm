@@ -1,10 +1,12 @@
 package credential
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // A save replaces, and a clear removes, a state file this package is reading,
@@ -49,5 +51,55 @@ func TestStateChangesDoNotWaitForThisPackagesReaders(t *testing.T) {
 				t.Fatalf("the reader read %q, %v; want the file it opened, %q", data, err, service+"\n")
 			}
 		})
+	}
+}
+
+// A directory is checked as the one its name was looked up as: one opened in
+// its place is refused, whatever its own permissions. Both directories are
+// ones the store made, so either would pass the privacy rule by itself.
+func TestAnOpenedDirectoryMustBeTheOneLookedUp(t *testing.T) {
+	const service = "https://cloud.example"
+	p := Login{
+		Version:             LoginVersion,
+		ServiceURL:          service,
+		AccountID:           "11111111-1111-4111-8111-111111111111",
+		Username:            "owner",
+		LoginID:             "66666666-6666-4666-8666-666666666666",
+		Credential:          "utc1_sentinel-bearer",
+		CredentialExpiresAt: time.Date(2026, 11, 22, 13, 0, 0, 0, time.UTC),
+	}
+	var dirs []string
+	for _, s := range []*Store{New(t.TempDir()), New(t.TempDir())} {
+		if err := s.Save(service, p); err != nil {
+			t.Fatal(err)
+		}
+		path, err := s.Path(service)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dirs = append(dirs, filepath.Dir(path))
+	}
+	a, b := dirs[0], dirs[1]
+	looked, err := os.Lstat(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rb, err := os.OpenRoot(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rb.Close() }()
+	if err := checkOpenedDir(a, looked, rb); !errors.Is(err, ErrInsecure) || err.Error() != ErrInsecure.Error()+": "+a {
+		t.Fatalf("checking %s, opened in place of %s = %v; want ErrInsecure naming %s", b, a, err, a)
+	}
+
+	ra, err := os.OpenRoot(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ra.Close() }()
+	if err := checkOpenedDir(a, looked, ra); err != nil {
+		t.Fatalf("checking %s, opened as itself = %v", a, err)
 	}
 }
