@@ -42,6 +42,28 @@ archives:
       - README*
       - etc/*
       - docs/*
+  # Additional Windows .zip archives (e.g. for WinGet portable packages).
+  # Kept as a separate archive ID so the `upterm` .tar.gz archives used by
+  # `upterm upgrade` and Scoop's single-archive filter stay untouched.
+  - id: upterm-windows-zip
+    name_template: '{{ .Binary }}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}{{ with .Mips }}_{{ . }}{{ end }}{{ if not (eq .Amd64 "v1") }}{{ .Amd64 }}{{ end }}'
+    wrap_in_directory: false
+    ids:
+      - upterm
+    formats:
+      - zip
+    format_overrides:
+      - goos: linux
+        formats:
+          - none
+      - goos: darwin
+        formats:
+          - none
+    files:
+      - LICENSE*
+      - README*
+      - etc/*
+      - docs/*
   - id: uptermd
     name_template: '{{ .Binary }}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}{{ with .Mips }}_{{ . }}{{ end }}{{ if not (eq .Amd64 "v1") }}{{ .Amd64 }}{{ end }}'
     wrap_in_directory: false
