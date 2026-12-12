@@ -264,6 +264,8 @@ func TestMarkedUsesOnlyExactOwnedLines(t *testing.T) {
 	k := key(t)
 	hashed := knownhosts.HashHostname("relay.example")
 	for _, host := range []string{"*.example", "relay.example,other.example", "!relay.example", hashed} {
+		// HashHostname salts its output, so naming the subtest after the
+		// hashed host would give it a different name on every run.
 		name := host
 		if host == hashed {
 			name = "hashed"
