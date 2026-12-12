@@ -164,6 +164,83 @@ func TestScoopNeedsItsAppDirectoryAndBothMetadataFiles(t *testing.T) {
 	}
 }
 
+func TestWinGetIsConfirmedByTheIndexNamedAfterItsDirectory(t *testing.T) {
+	// A custom package root, like the PortablePackageUserRoot setting.
+	dir := filepath.Join(t.TempDir(), "Pkgs", "owenthereal.upterm_Microsoft.Winget.Source_8wekyb3d8bbwe")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	bin := filepath.Join(dir, "upterm.exe")
+	require.NoError(t, os.WriteFile(bin, nil, 0o755))
+	require.False(t, wingetOwns(bin), "no index yet")
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, filepath.Base(dir)+".db"), nil, 0o644))
+	o, ok := ownerOf(t, bin, probes{})
+	require.True(t, ok)
+	require.Equal(t, "winget upgrade upterm", o.Upgrade)
+
+	// Known from the directory alone: a database that can't be asked
+	// doesn't hide it.
+	failed := errors.New("database locked")
+	o, ok, err := confirmedOwner(bin, probes{dpkgOwns: answers(false, failed), rpmOwns: answers(false, failed)})
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, winget, o)
+}
+
+func TestWinGetNeedsItsIndexBesideTheBinary(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		dir   []string // the binary's directory below the temp dir
+		files []string // files written, relative to the binary's directory
+		dirs  []string // directories made there
+	}{
+		{"another package's index", []string{"Packages", "a.b_src"}, []string{"other_src.db"}, nil},
+		{"index in the parent", []string{"Packages", "a.b_src"}, []string{filepath.Join("..", "a.b_src.db")}, nil},
+		{"a directory with no _", []string{"Packages", "tools"}, []string{"tools.db"}, nil},
+		{"no index", []string{"Packages", "a.b_src"}, nil, nil},
+		{"a directory with its name", []string{"Packages", "a.b_src"}, nil, []string{"a.b_src.db"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(append([]string{t.TempDir()}, tc.dir...)...)
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+			bin := filepath.Join(dir, "upterm.exe")
+			require.NoError(t, os.WriteFile(bin, nil, 0o755))
+			for _, n := range tc.files {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, n), nil, 0o644))
+			}
+			for _, n := range tc.dirs {
+				require.NoError(t, os.Mkdir(filepath.Join(dir, n), 0o755))
+			}
+
+			require.False(t, wingetOwns(bin))
+		})
+	}
+}
+
+// WinGet runs upterm through a symlink in its Links directory; the binary
+// the link reaches is the one it owns.
+func TestWinGetIsRefusedThroughItsLink(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "WinGet")
+	dir := filepath.Join(root, "Packages", "owenthereal.upterm_Microsoft.Winget.Source_8wekyb3d8bbwe")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	bin := filepath.Join(dir, "upterm.exe")
+	require.NoError(t, os.WriteFile(bin, nil, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, filepath.Base(dir)+".db"), nil, 0o644))
+	link := filepath.Join(root, "Links", "upterm.exe")
+	require.NoError(t, os.MkdirAll(filepath.Dir(link), 0o755))
+	if err := os.Symlink(bin, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("this account can't create symlinks: %v", err)
+		}
+		require.NoError(t, err)
+	}
+
+	target, err := resolveTarget(link)
+	require.NoError(t, err)
+	o, ok := ownerOf(t, target, probes{})
+	require.True(t, ok)
+	require.Equal(t, winget, o)
+}
+
 func TestAStandaloneBinaryInUsrBinIsNotClaimedForAnyManager(t *testing.T) {
 	_, ok := ownerOf(t, "/usr/bin/upterm", probes{dpkgOwns: answers(false, nil), rpmOwns: answers(false, nil)})
 	require.False(t, ok)
@@ -178,6 +255,7 @@ func TestEachManagersRefusalNamesItsUpgradeCommand(t *testing.T) {
 	}{
 		{homebrew, "this upterm was installed by Homebrew; upgrade it with brew upgrade upterm"},
 		{scoop, "this upterm was installed by scoop; upgrade it with scoop update upterm"},
+		{winget, "this upterm was installed by WinGet; upgrade it with winget upgrade upterm"},
 		{dpkg, "this upterm was installed by the upterm package (dpkg); upgrade it with apt"},
 		{rpm, "this upterm was installed by the upterm package (rpm); upgrade it with dnf or yum"},
 	} {

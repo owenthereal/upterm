@@ -14,13 +14,14 @@ import (
 
 // owner is a package manager that owns the binary, when upterm confirmed it.
 type owner struct {
-	Name    string // "Homebrew", "scoop", "dpkg", "rpm"
-	Upgrade string // "brew upgrade upterm", "scoop update upterm", "apt", "dnf or yum"
+	Name    string // "Homebrew", "scoop", "WinGet", "dpkg", "rpm"
+	Upgrade string // "brew upgrade upterm", "scoop update upterm", "winget upgrade upterm", "apt", "dnf or yum"
 }
 
 var (
 	homebrew = owner{Name: "Homebrew", Upgrade: "brew upgrade upterm"}
 	scoop    = owner{Name: "scoop", Upgrade: "scoop update upterm"}
+	winget   = owner{Name: "WinGet", Upgrade: "winget upgrade upterm"}
 	dpkg     = owner{Name: "dpkg", Upgrade: "apt"}
 	rpm      = owner{Name: "rpm", Upgrade: "dnf or yum"}
 )
@@ -164,16 +165,18 @@ func unknownOwnerLine(path string, err error) string {
 
 // confirmedOwner reports the package manager that owns path, only when its own
 // structure or database says so: Homebrew's Cellar or Caskroom, a Scoop app
-// directory, or a dpkg or rpm database that lists the file. A path alone
-// proves nothing, so a binary in /usr/bin that no database lists is unowned.
-// A database that can't be asked is an error, and the ones after it aren't
-// asked.
+// directory, a WinGet package directory, or a dpkg or rpm database that lists
+// the file. A path alone proves nothing, so a binary in /usr/bin that no
+// database lists is unowned. A database that can't be asked is an error, and
+// the ones after it aren't asked.
 func confirmedOwner(path string, p probes) (owner, bool, error) {
 	switch {
 	case inHomebrew(path):
 		return homebrew, true, nil
 	case scoopOwns(path):
 		return scoop, true, nil
+	case wingetOwns(path):
+		return winget, true, nil
 	}
 
 	for _, db := range []struct {
@@ -230,6 +233,21 @@ func scoopOwns(path string) bool {
 	}
 
 	return false
+}
+
+// wingetOwns reports whether path is a WinGet-installed upterm under any
+// package root: the binary's directory is named for the package
+// (<id>_<source>) and holds WinGet's index of the files it installed
+// there, a regular file named after the directory.
+func wingetOwns(path string) bool {
+	dir := filepath.Dir(path)
+	name := filepath.Base(dir)
+	if !strings.Contains(name, "_") {
+		return false
+	}
+
+	info, err := os.Stat(filepath.Join(dir, name+".db"))
+	return err == nil && info.Mode().IsRegular()
 }
 
 func fileExists(path string) bool {
