@@ -258,7 +258,7 @@ func TestHostHelpGroupsItsFlags(t *testing.T) {
 	}
 	_, flags, ok := strings.Cut(stdout, "\n\n"+want[0].heading+":\n")
 	require.True(t, ok, stdout)
-	flagLine := regexp.MustCompile(`^  (?:-\S, |    )--([^\s=]+)(?: \S+)? {2,}`)
+	flagLine := regexp.MustCompile(`^  (?:-\S, |    )--([^\s=\[]+)(?:\[=true\|false\]| \S+)? {2,}`)
 	var got []group
 	columns := make(map[int]bool)
 	for _, line := range strings.Split(want[0].heading+":\n"+flags, "\n") {

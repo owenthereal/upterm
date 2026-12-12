@@ -59,10 +59,10 @@ func groupFlags(cmd *cobra.Command, headings ...string) {
 type flagGroupUsage struct{ Heading, Usages string }
 
 // usageLineFlag matches the line of pflag's usages that starts a flag's
-// entry, "  -r, --read-only ..." or "      --accept ...", and captures the
-// flag's name. An entry whose usage runs over lines continues on lines that
-// don't match.
-var usageLineFlag = regexp.MustCompile(`^  (?:-\S, |    )--([^\s=]+)`)
+// entry, "  -r, --read-only[=true|false] ..." or "      --name string ...",
+// and captures the flag's name. An entry whose usage runs over lines
+// continues on lines that don't match.
+var usageLineFlag = regexp.MustCompile(`^  (?:-\S, |    )--([^\s=\[]+)`)
 
 // flagGroups is cmd's flags under its headings, each heading's in the order
 // pflag lists them, leaving out a heading with none. The usages are pflag's

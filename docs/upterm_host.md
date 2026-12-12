@@ -139,45 +139,45 @@ upterm host [flags] [-- COMMAND [ARGS...]]
 ### Options
 
 ```
-      --accept                          Start the session without asking, plus --allow-sftp.
-      --allow-exec                      Let guests run commands (ssh SESSION CMD, VS Code, herdr --remote) without approval. Each runs as you, and its stdin can carry further code.
-      --allow-forwarding loopback|any   Let guests forward ports (ssh -L) without approval: loopback, to this machine's literal 127.0.0.0/8 and ::1 addresses; any, to anything this machine can reach.
-      --allow-sftp                      Let guests transfer files (scp, sftp) without approval, with your access; downloads only with --read-only.
-      --as string                       Host on Upterm Cloud as NAME, at your session address USERNAME+NAME, where only you can join it.
-      --authorized-keys string          An authorized_keys file: only guests with a key it lists, or that --authorized-user names, can join.
-      --authorized-user strings         Let a user join with the public keys a code-hosting service lists for them, fetched through --proxy when it is set. Repeatable. Providers: github, gitlab, codeberg, srht (host optional), gitea, forgejo (host required). Examples: github:alice, github:bob@ghe.example.com, gitea:carol@git.example.com, https://git.example.com/dave
-      --cloud-url string                Use this HTTPS origin for Upterm Cloud, such as https://cloud.example. Otherwise use the configured or remembered service.
-      --detach                          Start the session in the background and exit once it is running. On a terminal, upterm asks before starting it, as it does without --detach; with no terminal to ask in, pass --accept. Attach a terminal later with 'upterm attach NAME'; stop it with 'upterm session stop NAME'.
-      --escape-char string              The character that starts upterm's keys at the start of a line, or 'none' to turn them off. (default "~")
-  -f, --force-command string            Run this host-chosen command for guest shell and exec requests, with a private PTY when requested and pipes otherwise. --no-exec and --read-only still deny explicit exec. Mutually exclusive with --login-command.
-      --full-access                     Let authorized guests do what an SSH login to your account can, without asking: run commands (ssh SESSION CMD, VS Code, herdr --remote), transfer files (scp, sftp), and forward ports to this machine's loopback addresses (ssh -L 8080:127.0.0.1:8080). Requires --authorized-user or --authorized-keys.
-  -h, --help                            help for host
-      --hide-client-ip                  Hide guests' IP addresses from upterm's output, and from forced commands' SSH_CONNECTION and SSH_CLIENT. When it isn't set (by flag, environment or config file), they are hidden in CI only; --hide-client-ip=false shows them there too.
-      --join-timeout duration           End the session if no guest has joined within this long (e.g. 10m). 0 waits forever. A guest who joins disarms it permanently, so a guest who joins and then leaves does not re-arm it. Change it later with 'upterm session set NAME --join-timeout'.
-      --known-hosts string              Known keys of relays. An unknown relay key is shown for confirmation, as ssh does. (default "~/.ssh/known_hosts")
-      --login-command string            Run this host-chosen command for guest shell requests, without exec approval. Mutually exclusive with --force-command; explicit guest exec still needs approval.
-      --name string                     Name the session, for upterm attach and the session commands to find it by. Defaults to the command's name and four hex digits, e.g. bash-1f3a.
-      --no-exec                         Deny explicit guest exec requests, including forced exec. Host-chosen login and forced shell commands still run.
-      --no-forwarding                   Deny guest TCP forwarding, including pregranted and approved destinations.
-      --no-sftp                         Turn off file transfer (sftp and scp) for guests.
-  -o, --output string                   With --detach, print the started session as JSON: a superset of the fields 'upterm session info NAME -o json' reports at launch, with sshCommand and joinCommand present even when its status says guests can't join.
-  -i, --private-key strings             Identity files to authenticate to the relay with. Supplying this makes the list the whole set, like OpenSSH's IdentitiesOnly: each file must load, a public key (.pub) file selects that key in the SSH agent, and other agent keys are not offered. By default it offers the agent's keys alone when the agent holds any, and otherwise the listed files that load, or a generated key when none do. (default [~/.ssh/id_{ed25519,ed25519_sk,ecdsa,ecdsa_sk,dsa,rsa}])
-      --proxy string                    HTTP proxy to reach the relay through (e.g. http://proxy.example.com:3128). Works with ssh, ws and wss relays. Without it, ws and wss use HTTPS_PROXY/HTTP_PROXY, and ssh goes direct.
-      --pty-size string                 Pin the session's terminal size as COLSxROWS (e.g. 132x43); resize requests are then ignored. Defaults to the attached terminal's size, or 80x24 when there is none.
-  -r, --read-only                       Let guests only watch: they can't type into the session, run commands or forward ports, and can only download files.
-      --server string                   Relay to host the session on: ssh://HOST[:PORT], ws://HOST[:PORT] or wss://HOST[:PORT]. Without a port, ssh uses 22, ws 80 and wss 443. (default "ssh://uptermd.upterm.dev:22")
-      --skip-host-key-check             Accept an unknown relay key and record it without asking (similar to SSH's StrictHostKeyChecking=accept-new). A changed key is still refused.
-      --term string                     Set TERM for the hosted command. Defaults to the inherited TERM, or xterm-256color when TERM is unset or dumb.
+      --accept[=true|false]                Start the session without asking, plus --allow-sftp.
+      --allow-exec[=true|false]            Let guests run commands (ssh SESSION CMD, VS Code, herdr --remote) without approval. Each runs as you, and its stdin can carry further code.
+      --allow-forwarding loopback|any      Let guests forward ports (ssh -L) without approval: loopback, to this machine's literal 127.0.0.0/8 and ::1 addresses; any, to anything this machine can reach.
+      --allow-sftp[=true|false]            Let guests transfer files (scp, sftp) without approval, with your access; downloads only with --read-only.
+      --as string                          Host on Upterm Cloud as NAME, at your session address USERNAME+NAME, where only you can join it.
+      --authorized-keys string             An authorized_keys file: only guests with a key it lists, or that --authorized-user names, can join.
+      --authorized-user strings            Let a user join with the public keys a code-hosting service lists for them, fetched through --proxy when it is set. Repeatable. Providers: github, gitlab, codeberg, srht (host optional), gitea, forgejo (host required). Examples: github:alice, github:bob@ghe.example.com, gitea:carol@git.example.com, https://git.example.com/dave
+      --cloud-url string                   Use this HTTPS origin for Upterm Cloud, such as https://cloud.example. Otherwise use the configured or remembered service.
+      --detach[=true|false]                Start the session in the background and exit once it is running. On a terminal, upterm asks before starting it, as it does without --detach; with no terminal to ask in, pass --accept. Attach a terminal later with 'upterm attach NAME'; stop it with 'upterm session stop NAME'.
+      --escape-char string                 The character that starts upterm's keys at the start of a line, or 'none' to turn them off. (default "~")
+  -f, --force-command string               Run this host-chosen command for guest shell and exec requests, with a private PTY when requested and pipes otherwise. --no-exec and --read-only still deny explicit exec. Mutually exclusive with --login-command.
+      --full-access[=true|false]           Let authorized guests do what an SSH login to your account can, without asking: run commands (ssh SESSION CMD, VS Code, herdr --remote), transfer files (scp, sftp), and forward ports to this machine's loopback addresses (ssh -L 8080:127.0.0.1:8080). Requires --authorized-user or --authorized-keys.
+  -h, --help[=true|false]                  help for host
+      --hide-client-ip[=true|false]        Hide guests' IP addresses from upterm's output, and from forced commands' SSH_CONNECTION and SSH_CLIENT. When it isn't set (by flag, environment or config file), they are hidden in CI only; --hide-client-ip=false shows them there too.
+      --join-timeout duration              End the session if no guest has joined within this long (e.g. 10m). 0 waits forever. A guest who joins disarms it permanently, so a guest who joins and then leaves does not re-arm it. Change it later with 'upterm session set NAME --join-timeout'.
+      --known-hosts string                 Known keys of relays. An unknown relay key is shown for confirmation, as ssh does. (default "~/.ssh/known_hosts")
+      --login-command string               Run this host-chosen command for guest shell requests, without exec approval. Mutually exclusive with --force-command; explicit guest exec still needs approval.
+      --name string                        Name the session, for upterm attach and the session commands to find it by. Defaults to the command's name and four hex digits, e.g. bash-1f3a.
+      --no-exec[=true|false]               Deny explicit guest exec requests, including forced exec. Host-chosen login and forced shell commands still run.
+      --no-forwarding[=true|false]         Deny guest TCP forwarding, including pregranted and approved destinations.
+      --no-sftp[=true|false]               Turn off file transfer (sftp and scp) for guests.
+  -o, --output string                      With --detach, print the started session as JSON: a superset of the fields 'upterm session info NAME -o json' reports at launch, with sshCommand and joinCommand present even when its status says guests can't join.
+  -i, --private-key strings                Identity files to authenticate to the relay with. Supplying this makes the list the whole set, like OpenSSH's IdentitiesOnly: each file must load, a public key (.pub) file selects that key in the SSH agent, and other agent keys are not offered. By default it offers the agent's keys alone when the agent holds any, and otherwise the listed files that load, or a generated key when none do. (default [~/.ssh/id_{ed25519,ed25519_sk,ecdsa,ecdsa_sk,dsa,rsa}])
+      --proxy string                       HTTP proxy to reach the relay through (e.g. http://proxy.example.com:3128). Works with ssh, ws and wss relays. Without it, ws and wss use HTTPS_PROXY/HTTP_PROXY, and ssh goes direct.
+      --pty-size string                    Pin the session's terminal size as COLSxROWS (e.g. 132x43); resize requests are then ignored. Defaults to the attached terminal's size, or 80x24 when there is none.
+  -r, --read-only[=true|false]             Let guests only watch: they can't type into the session, run commands or forward ports, and can only download files.
+      --server string                      Relay to host the session on: ssh://HOST[:PORT], ws://HOST[:PORT] or wss://HOST[:PORT]. Without a port, ssh uses 22, ws 80 and wss 443. (default "ssh://uptermd.upterm.dev:22")
+      --skip-host-key-check[=true|false]   Accept an unknown relay key and record it without asking (similar to SSH's StrictHostKeyChecking=accept-new). A changed key is still refused.
+      --term string                        Set TERM for the hosted command. Defaults to the inherited TERM, or xterm-256color when TERM is unset or dumb.
 ```
 
 ### Options inherited from parent commands
 
 ```
-      --debug   Enable debug logging (log file: /home/user/.local/state/upterm/upterm.log). A non-empty DEBUG turns it on too.
+      --debug[=true|false]   Enable debug logging (log file: /home/user/.local/state/upterm/upterm.log). A non-empty DEBUG turns it on too.
 ```
 
 ### SEE ALSO
 
 * [upterm](upterm.md)	 - Instant Terminal Sharing
 
-###### Auto generated by spf13/cobra on 6-Dec-2026
+###### Auto generated by spf13/cobra on 11-Dec-2026
