@@ -428,7 +428,7 @@ func replaceIn(dir *os.Root, name string, data []byte) error {
 	}
 	if err != nil {
 		// A virus scan may be holding the new temporary file too.
-		_ = heldfile.Retry(func() error { return dir.Remove(tmp) })
+		_ = dir.Remove(tmp)
 		return err
 	}
 	return nil
