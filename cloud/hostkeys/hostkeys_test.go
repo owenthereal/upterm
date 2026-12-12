@@ -262,8 +262,15 @@ func TestHolder(t *testing.T) {
 func TestMarkedUsesOnlyExactOwnedLines(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "known_hosts")
 	k := key(t)
-	for _, host := range []string{"*.example", "relay.example,other.example", "!relay.example", knownhosts.HashHostname("relay.example")} {
-		t.Run(host, func(t *testing.T) {
+	hashed := knownhosts.HashHostname("relay.example")
+	for _, host := range []string{"*.example", "relay.example,other.example", "!relay.example", hashed} {
+		// HashHostname salts its output, so naming the subtest after the
+		// hashed host would give it a different name on every run.
+		name := host
+		if host == hashed {
+			name = "hashed"
+		}
+		t.Run(name, func(t *testing.T) {
 			require.NoError(t, os.WriteFile(file, []byte(line(host, k, "upterm "+service+" 2")), 0o600))
 			_, _, ok, err := hostkeys.Marked(file, service)
 			require.NoError(t, err)
