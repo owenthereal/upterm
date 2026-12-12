@@ -125,3 +125,56 @@ func TestSaveAndDeleteHandleAnUnreadablePrivateLogin(t *testing.T) {
 		t.Fatalf("the login remains: %v", err)
 	}
 }
+
+// A state file other users can reach is refused as insecure whatever it
+// holds: its content is never judged, so it is not reported as invalid, and
+// the lock does not look past it.
+func TestAnInsecureFileIsRefusedBeforeItsContentIsJudged(t *testing.T) {
+	for name, content := range map[string]string{
+		"malformed": "not valid",
+		"oversized": strings.Repeat("x", 64*1024+1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			s := credential.New(root)
+			if err := s.SetCurrent(service); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SaveRelayTrust(service, relayTrust()); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Save(service, login()); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{
+				filepath.Join(root, "cloud", "current"),
+				relayTrustPath(root, service),
+				loginPath(root, service),
+			} {
+				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(path, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if _, err := s.Current(); !errors.Is(err, credential.ErrInsecure) || errors.Is(err, credential.ErrInvalidCurrent) {
+				t.Errorf("Current = %v; want ErrInsecure, not ErrInvalidCurrent", err)
+			}
+			if _, err := s.LoadRelayTrust(service); !errors.Is(err, credential.ErrInsecure) || errors.Is(err, credential.ErrInvalidRelayTrust) {
+				t.Errorf("LoadRelayTrust = %v; want ErrInsecure, not ErrInvalidRelayTrust", err)
+			}
+			if _, err := s.Load(service); !errors.Is(err, credential.ErrInsecure) || errors.Is(err, credential.ErrInvalidLogin) {
+				t.Errorf("Load = %v; want ErrInsecure, not ErrInvalidLogin", err)
+			}
+			release, err := s.LockCurrent(t.Context())
+			if err == nil {
+				release()
+			}
+			if !errors.Is(err, credential.ErrInsecure) {
+				t.Errorf("LockCurrent = %v; want ErrInsecure", err)
+			}
+		})
+	}
+}

@@ -76,8 +76,9 @@ func New(stateRoot string) *Store { return &Store{root: stateRoot} }
 // LockCurrent serializes login and current-service mutations by the CLI.
 // It establishes the private cloud directory before creating the empty lock
 // file, which stays in place so waiting callers always lock the same inode.
-// A current-service file that is ErrInvalidCurrent does not stop it, so a
-// login can replace that file; any other error from Current does.
+// An invalid current-service file, ErrInvalidCurrent from Current, does not
+// stop it, so a login can replace that file; any other error from Current
+// does.
 func (s *Store) LockCurrent(ctx context.Context) (func(), error) {
 	path, err := s.cloudPath("current.lock")
 	if err != nil {
@@ -140,7 +141,9 @@ func (s *Store) SetCurrent(service string) error {
 	return s.writeState(path, []byte(origin+"\n"), "cloud")
 }
 
-// ClearCurrent forgets the current service when it is service.
+// ClearCurrent forgets the current service when it is service. When Current
+// fails, with ErrInvalidCurrent for an invalid file, it returns that error
+// and removes nothing.
 func (s *Store) ClearCurrent(service string) error {
 	origin, err := protocol.CanonicalServiceURL(service)
 	if err != nil {
