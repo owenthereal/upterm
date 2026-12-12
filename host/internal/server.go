@@ -459,13 +459,9 @@ func (s *Server) ServeWithContext(ctx context.Context, guest, host net.Listener)
 			// Both of those can be ready at the same instant — a command that
 			// exits as soon as it starts, `upterm host -- false`, closes
 			// cmdStarted and then ends the session — and a select that picked
-			// cmdStarted arrives here with our own interrupt already run.
-			// Serving then is not merely pointless: charm's Serve has no
-			// shutdown guard, and its trackListener resets doneChan to nil
-			// whenever the server holds no listener and no connection, which is
-			// exactly the state Shutdown leaves behind. The accept loop would
-			// park forever on a listener Shutdown no longer knows about, and
-			// g.Run would never return.
+			// cmdStarted arrives here with the session already ended. Serving
+			// then would only let guests connect to a session that has ended,
+			// until the interrupt closes the listener under them.
 			select {
 			case <-sessCtx.Done():
 				return nil
@@ -481,14 +477,13 @@ func (s *Server) ServeWithContext(ctx context.Context, guest, host net.Listener)
 			// still running perfectly well. Park until the session ends for a
 			// reason that is actually the session's.
 
-			// Our own Shutdown makes Serve return ErrServerClosed, and our own
-			// Close makes it return a use-of-closed-network-connection error
-			// instead. Both are the session ending rather than the tunnel
-			// going away, and the second is only distinguishable by asking
-			// whether the session is still live: reported as a tunnel loss, it
-			// would say the tunnel was gone from a session that is merely
-			// ending.
-			if s.OnGuestServerStopped != nil && sessCtx.Err() == nil && !errors.Is(err, gssh.ErrServerClosed) {
+			// Our own interrupt closes the listener only once the session has
+			// ended, and Serve returns from that close with an error, as it
+			// does from a tunnel that went away. Only whether the session is
+			// still live tells them apart: reported as a tunnel loss, the
+			// first would say the tunnel was gone from a session that is
+			// merely ending.
+			if s.OnGuestServerStopped != nil && sessCtx.Err() == nil {
 				s.OnGuestServerStopped(err)
 			}
 			<-sessCtx.Done()
@@ -522,19 +517,19 @@ func (s *Server) ServeWithContext(ctx context.Context, guest, host net.Listener)
 				s.Logger.Warn("gave up waiting for guests to be sent the session's status", "bound", bound)
 			}
 
-			// shut down ssh server. sessCtx, not ctx: Shutdown waits on its
-			// connection WaitGroup until the context it is given is done, and
-			// on a command-led exit ctx is still live — a guest that keeps its
-			// SSH connection open after its channel closed would hang the host
-			// forever, and the deferred ReverseTunnel.Close would never run.
-			_ = server.Shutdown(sessCtx)
-
-			// And close the listener ourselves, as the host door's interrupt
-			// does. Shutdown only closes the listeners Serve registered, so an
-			// interrupt that beats Serve to it leaves this one open — and
-			// charm's Serve resets its done channel on entry, so it would then
-			// block in Accept on a listener nothing will ever close. Closing it
-			// here makes that unreachable whichever way the race goes.
+			// Close the listener, as the host door's interrupt does: that
+			// makes a Serve under way return, and one that has yet to start
+			// return at once. A guest connection still open is left for its
+			// client to hang up; the waits above are what get guests their
+			// status.
+			//
+			// Not the SSH server's Shutdown. It starts a goroutine that waits
+			// on the server's listener wait group and then on its connection
+			// wait group. A Serve that registers its listener after that adds
+			// to the first while the goroutine waits on it, a data race, and
+			// the second keeps the goroutine waiting for as long as a guest
+			// stays connected. Nor the server's Close, which would drop those
+			// connections too.
 			_ = guest.Close()
 		})
 	}
@@ -581,10 +576,13 @@ func (s *Server) ServeWithContext(ctx context.Context, guest, host net.Listener)
 		}
 		g.Add(func() error {
 			err := hostServer.Serve(host)
-			// The attach socket failing is not the session failing: the
-			// command and its guests carry on, and the operator can no longer
-			// attach locally until the session is restarted. Park.
-			if !errors.Is(err, gssh.ErrServerClosed) {
+			// Serve returns when the listener closes. Our own interrupt
+			// closes it only once the session has ended, so a return while
+			// the session is live is the attach socket failing, which is not
+			// the session failing: the command and its guests carry on, and
+			// the operator can no longer attach locally until the session is
+			// restarted. Park.
+			if sessCtx.Err() == nil {
 				s.Logger.Warn("attach socket stopped serving; command continues", "error", err)
 			}
 			<-sessCtx.Done()
@@ -602,16 +600,17 @@ func (s *Server) ServeWithContext(ctx context.Context, guest, host net.Listener)
 				s.Logger.Warn("gave up waiting for local clients to be sent the session's end", "bound", hostEndBound)
 			}
 
-			// All that is left is to close the listener, and Shutdown is
-			// handed a context that is already done, so that this is all it
-			// does. Every handler the door admitted has sent its client the
+			// All that is left is to close the listener, which makes Serve
+			// return. Every handler the door admitted has sent its client the
 			// session's end and its status by now, or been given up on above:
 			// a connection still open has nothing more coming, and waiting
 			// for its client to hang up would only hold the daemon. What gets
 			// a client its status is the wait above, not a wait here.
-			shutdownCtx, cancelShutdown := context.WithCancel(context.Background())
-			cancelShutdown()
-			_ = hostServer.Shutdown(shutdownCtx)
+			//
+			// Not the SSH server's Shutdown, for the guest door's reasons: its
+			// goroutine races a Serve that registers its listener late, and
+			// waits for as long as a client stays connected. Nor its Close,
+			// which would drop those connections.
 			_ = host.Close()
 		})
 	}

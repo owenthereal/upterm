@@ -176,8 +176,8 @@ func Test_Server_TunnelLossDoesNotKillCommand(t *testing.T) {
 // The other half of that guarantee. The callback means the guests were lost, so
 // an ordinary command-led exit must not fire it.
 //
-// Our own interrupt calls server.Shutdown, and Shutdown is what makes Serve
-// return: the actor sees a stop on every exit, not only on a lost tunnel.
+// Our own interrupt closes the guest listener, and that close is what makes
+// Serve return: the actor sees a stop on every exit, not only on a lost tunnel.
 // Reporting that one would put a "reverse tunnel stopped serving guests"
 // warning on every clean exit, and write disconnected over a record that is
 // merely ending.
