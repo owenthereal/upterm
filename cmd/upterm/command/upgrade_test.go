@@ -177,6 +177,22 @@ func TestUpgradeRefusesTheRunningBinaryBeforeLookingAnythingUp(t *testing.T) {
 			"this upterm was installed by Homebrew; upgrade it with brew upgrade upterm")
 	})
 
+	t.Run("installed by WinGet", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "Packages", "owenthereal.upterm_Microsoft.Winget.Source_8wekyb3d8bbwe")
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		bin := filepath.Join(dir, "upterm.exe")
+		require.NoError(t, os.WriteFile(bin, nil, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, filepath.Base(dir)+".db"), nil, 0o644))
+
+		withWritableDir(t, func(string) error {
+			t.Error("upgrade checked that it could write before it checked who owns the binary")
+			return nil
+		})
+
+		stops(t, func() (string, error) { return bin, nil },
+			"this upterm was installed by WinGet; upgrade it with winget upgrade upterm")
+	})
+
 	// A binary a Linux package database lists, or that a database which can't
 	// be asked might list, is refused: through the probes the command really
 	// runs and the tools those run.

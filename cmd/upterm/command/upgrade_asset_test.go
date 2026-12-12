@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/tj/go-update"
+	"go.yaml.in/yaml/v3"
 )
 
 // loadAssets reads a release's asset names, in the order the API lists them.
@@ -115,6 +116,76 @@ func TestAssetNameFollowsTheGoreleaserArchive(t *testing.T) {
 
 	require.Equal(t, []string{archiveNameTemplate}, templates,
 		".goreleaser.yml's upterm archive name_template changed: assetName (upgrade_asset.go) must change with it, or every installed upterm stops finding its upgrade")
+}
+
+// goreleaserFormatOverride is one entry of an archive's format_overrides.
+type goreleaserFormatOverride struct {
+	Goos    string   `yaml:"goos"`
+	Formats []string `yaml:"formats"`
+}
+
+// WinGet installs the Windows zip, and upgrade knows a WinGet install by
+// where the zip's content lands, so the zip keeps the archive's name,
+// holds the binary at its root, and exists for Windows alone.
+func TestTheWindowsZipIsTheUptermArchiveForWindowsAlone(t *testing.T) {
+	b, err := os.ReadFile("../../../.goreleaser.yml")
+	require.NoError(t, err)
+
+	var cfg struct {
+		Builds []struct {
+			ID   string   `yaml:"id"`
+			Goos []string `yaml:"goos"`
+		} `yaml:"builds"`
+		Archives []struct {
+			ID              string                     `yaml:"id"`
+			NameTemplate    string                     `yaml:"name_template"`
+			WrapInDirectory *bool                      `yaml:"wrap_in_directory"`
+			IDs             []string                   `yaml:"ids"`
+			Formats         []string                   `yaml:"formats"`
+			FormatOverrides []goreleaserFormatOverride `yaml:"format_overrides"`
+		} `yaml:"archives"`
+	}
+	require.NoError(t, yaml.Unmarshal(b, &cfg))
+
+	zip := -1
+	for i, a := range cfg.Archives {
+		if a.ID == "upterm-windows-zip" {
+			zip = i
+		}
+	}
+	require.NotEqual(t, -1, zip, "no archive with id upterm-windows-zip in .goreleaser.yml: WinGet installs that zip")
+	a := cfg.Archives[zip]
+
+	require.Equal(t, archiveNameTemplate, a.NameTemplate,
+		".goreleaser.yml's upterm-windows-zip name_template differs from the upterm archive's: the zip must be named like the archive")
+	require.Equal(t, []string{"upterm"}, a.IDs,
+		".goreleaser.yml's upterm-windows-zip must take only the upterm build's binary")
+	require.Equal(t, []string{"zip"}, a.Formats,
+		".goreleaser.yml's upterm-windows-zip must be a zip: WinGet installs it as one")
+	require.NotNil(t, a.WrapInDirectory,
+		".goreleaser.yml's upterm-windows-zip must set wrap_in_directory: false: upgrade knows a WinGet install by upterm.exe sitting at the zip's root")
+	require.False(t, *a.WrapInDirectory,
+		".goreleaser.yml's upterm-windows-zip sets wrap_in_directory: true: upgrade knows a WinGet install by upterm.exe sitting at the zip's root")
+
+	var goos []string
+	for _, build := range cfg.Builds {
+		if build.ID == "upterm" {
+			goos = build.Goos
+		}
+	}
+	require.Contains(t, goos, "windows", ".goreleaser.yml's upterm build doesn't list windows, so there is no Windows zip")
+
+	// GoReleaser takes the first override whose goos prefixes the system,
+	// so an extra entry can stop the Windows zip, and a missing one ships a
+	// zip for a system nobody meant.
+	var want []goreleaserFormatOverride
+	for _, g := range goos {
+		if g != "windows" {
+			want = append(want, goreleaserFormatOverride{Goos: g, Formats: []string{"none"}})
+		}
+	}
+	require.ElementsMatch(t, want, a.FormatOverrides,
+		".goreleaser.yml's upterm-windows-zip format_overrides must be exactly one formats: [none] entry for each goos of the upterm build but windows")
 }
 
 // goreleaserArchive is the lines of the archives: entry whose id is id, from
