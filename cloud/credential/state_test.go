@@ -131,7 +131,7 @@ func TestCurrentServiceRefusesAnInsecureFile(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, "cloud", "current"), []byte(content), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := credential.New(root).Current(); !errors.Is(err, credential.ErrInvalidLogin) {
+			if got, err := credential.New(root).Current(); !errors.Is(err, credential.ErrInvalidCurrent) || errors.Is(err, credential.ErrInvalidLogin) {
 				t.Fatalf("Current = %q, %v", got, err)
 			}
 		})
@@ -186,7 +186,7 @@ func TestRelayTrustRejectsAnotherServicesFile(t *testing.T) {
 	if err := os.WriteFile(relayTrustPath(root, service), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.LoadRelayTrust(service); !errors.Is(err, credential.ErrInvalidLogin) {
+	if got, err := s.LoadRelayTrust(service); !errors.Is(err, credential.ErrInvalidRelayTrust) || errors.Is(err, credential.ErrInvalidLogin) {
 		t.Fatalf("LoadRelayTrust = %+v, %v", got, err)
 	}
 }
@@ -206,7 +206,7 @@ func TestRelayTrustRejectsInvalidContent(t *testing.T) {
 			s := credential.New(t.TempDir())
 			trust := relayTrust()
 			change(&trust)
-			if err := s.SaveRelayTrust(service, trust); !errors.Is(err, credential.ErrInvalidLogin) {
+			if err := s.SaveRelayTrust(service, trust); !errors.Is(err, credential.ErrInvalidRelayTrust) || errors.Is(err, credential.ErrInvalidLogin) {
 				t.Fatalf("SaveRelayTrust: %v", err)
 			}
 			if _, err := s.LoadRelayTrust(service); !errors.Is(err, credential.ErrNotFound) {
@@ -237,10 +237,118 @@ func TestRelayTrustRejectsInvalidContent(t *testing.T) {
 			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := credential.New(root).LoadRelayTrust(service); !errors.Is(err, credential.ErrInvalidLogin) {
+			if got, err := credential.New(root).LoadRelayTrust(service); !errors.Is(err, credential.ErrInvalidRelayTrust) || errors.Is(err, credential.ErrInvalidLogin) {
 				t.Fatalf("LoadRelayTrust = %+v, %v", got, err)
 			}
 		})
+	}
+}
+
+// An invalid state file is reported as what it is, at its path, whether its
+// content is malformed or too large to be one.
+func TestInvalidStateFilesNameTheirKind(t *testing.T) {
+	for name, content := range map[string]string{
+		"malformed": "not valid",
+		"oversized": strings.Repeat("x", 64*1024+1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			s := credential.New(root)
+			if err := s.SetCurrent(service); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SaveRelayTrust(service, relayTrust()); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Save(service, login()); err != nil {
+				t.Fatal(err)
+			}
+			current := filepath.Join(root, "cloud", "current")
+			relay := relayTrustPath(root, service)
+			saved := loginPath(root, service)
+			for _, path := range []string{current, relay, saved} {
+				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.Current(); err == nil || err.Error() != "invalid Upterm Cloud current service: "+current {
+				t.Errorf("Current: %v", err)
+			}
+			if _, err := s.LoadRelayTrust(service); err == nil || err.Error() != "invalid Upterm Cloud relay trust: "+relay {
+				t.Errorf("LoadRelayTrust: %v", err)
+			}
+			if _, err := s.Load(service); err == nil || err.Error() != "invalid Upterm Cloud CLI login: "+saved {
+				t.Errorf("Load: %v", err)
+			}
+		})
+	}
+}
+
+// A current-service file without the trailing newline is still read.
+func TestCurrentReadsAnOriginWithoutATrailingNewline(t *testing.T) {
+	root := t.TempDir()
+	s := credential.New(root)
+	if err := s.SetCurrent(service); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "cloud", "current"), []byte(service), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Current(); err != nil || got != service {
+		t.Fatalf("Current = %q, %v", got, err)
+	}
+}
+
+// A login takes the lock and replaces a current-service file that is invalid.
+func TestALoginCanReplaceAnInvalidCurrentService(t *testing.T) {
+	root := t.TempDir()
+	s := credential.New(root)
+	if err := s.SetCurrent(service); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "cloud", "current"), []byte("not an origin\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Current(); !errors.Is(err, credential.ErrInvalidCurrent) {
+		t.Fatalf("Current = %q, %v", got, err)
+	}
+	release, err := s.LockCurrent(t.Context())
+	if err != nil {
+		t.Fatalf("LockCurrent over an invalid current service: %v", err)
+	}
+	defer release()
+	if err := s.SetCurrent(service); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Current(); err != nil || got != service {
+		t.Fatalf("Current after the login = %q, %v", got, err)
+	}
+}
+
+// The lock is refused when what stands at the current-service file's place
+// is not a file: only an invalid one is the lock's to look past.
+func TestLockCurrentRefusesACurrentServiceThatIsNotAFile(t *testing.T) {
+	root := t.TempDir()
+	s := credential.New(root)
+	if err := s.SetCurrent(service); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "cloud", "current")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Current(); !errors.Is(err, credential.ErrInsecure) {
+		t.Fatalf("Current: %v", err)
+	}
+	release, err := s.LockCurrent(t.Context())
+	if !errors.Is(err, credential.ErrInsecure) {
+		if release != nil {
+			release()
+		}
+		t.Fatalf("LockCurrent: %v", err)
 	}
 }
 

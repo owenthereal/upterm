@@ -32,9 +32,11 @@ const LoginVersion = 1
 const maxLogin = 64 * 1024
 
 var (
-	ErrNotFound     = errors.New("no Upterm Cloud CLI login")
-	ErrInsecure     = errors.New("the Upterm Cloud credential path is a symlink, or other users can reach it")
-	ErrInvalidLogin = errors.New("invalid Upterm Cloud CLI login")
+	ErrNotFound          = errors.New("no Upterm Cloud CLI login")
+	ErrInsecure          = errors.New("the Upterm Cloud credential path is a symlink, or other users can reach it")
+	ErrInvalidLogin      = errors.New("invalid Upterm Cloud CLI login")
+	ErrInvalidCurrent    = errors.New("invalid Upterm Cloud current service")
+	ErrInvalidRelayTrust = errors.New("invalid Upterm Cloud relay trust")
 )
 
 // Login is one CLI login. Credential is its bearer; copying the file
@@ -74,6 +76,9 @@ func New(stateRoot string) *Store { return &Store{root: stateRoot} }
 // LockCurrent serializes login and current-service mutations by the CLI.
 // It establishes the private cloud directory before creating the empty lock
 // file, which stays in place so waiting callers always lock the same inode.
+// An invalid current-service file, ErrInvalidCurrent from Current, does not
+// stop it, so a login can replace that file; any other error from Current
+// does.
 func (s *Store) LockCurrent(ctx context.Context) (func(), error) {
 	path, err := s.cloudPath("current.lock")
 	if err != nil {
@@ -84,7 +89,7 @@ func (s *Store) LockCurrent(ctx context.Context) (func(), error) {
 		return nil, err
 	}
 	_ = dir.Close()
-	if _, err := s.Current(); err != nil && !errors.Is(err, ErrInvalidLogin) {
+	if _, err := s.Current(); err != nil && !errors.Is(err, ErrInvalidCurrent) {
 		return nil, err
 	}
 	if info, err := os.Lstat(path); err == nil {
@@ -101,13 +106,14 @@ func (s *Store) LockCurrent(ctx context.Context) (func(), error) {
 }
 
 // Current is the service the last login recorded, as its canonical origin:
-// "" when there is none.
+// "" when there is none, and ErrInvalidCurrent when the file holds anything
+// else or is too large.
 func (s *Store) Current() (string, error) {
 	path, err := s.cloudPath("current")
 	if err != nil {
 		return "", err
 	}
-	data, err := s.readState(path, "cloud")
+	data, err := s.readState(path, ErrInvalidCurrent, "cloud")
 	if errors.Is(err, ErrNotFound) {
 		return "", nil
 	}
@@ -117,7 +123,7 @@ func (s *Store) Current() (string, error) {
 	line := strings.TrimSuffix(string(data), "\n")
 	origin, err := protocol.CanonicalServiceURL(line)
 	if err != nil || origin != line {
-		return "", fmt.Errorf("%w: %s", ErrInvalidLogin, path)
+		return "", fmt.Errorf("%w: %s", ErrInvalidCurrent, path)
 	}
 	return origin, nil
 }
@@ -135,7 +141,9 @@ func (s *Store) SetCurrent(service string) error {
 	return s.writeState(path, []byte(origin+"\n"), "cloud")
 }
 
-// ClearCurrent forgets the current service when it is service.
+// ClearCurrent forgets the current service when it is service. When Current
+// fails, with ErrInvalidCurrent for an invalid file, it returns that error
+// and removes nothing.
 func (s *Store) ClearCurrent(service string) error {
 	origin, err := protocol.CanonicalServiceURL(service)
 	if err != nil {
@@ -152,13 +160,15 @@ func (s *Store) ClearCurrent(service string) error {
 	return s.removeState(path, "cloud")
 }
 
-// LoadRelayTrust is ErrNotFound when the person authorized none.
+// LoadRelayTrust is ErrNotFound when the person authorized none, and
+// ErrInvalidRelayTrust when the file is not a valid trust for service or is
+// too large.
 func (s *Store) LoadRelayTrust(service string) (RelayTrust, error) {
 	origin, path, err := s.locate(service, "relays")
 	if err != nil {
 		return RelayTrust{}, err
 	}
-	data, err := s.readState(path, "cloud", "relays")
+	data, err := s.readState(path, ErrInvalidRelayTrust, "cloud", "relays")
 	if err != nil {
 		return RelayTrust{}, err
 	}
@@ -166,23 +176,25 @@ func (s *Store) LoadRelayTrust(service string) (RelayTrust, error) {
 	fields := []string{"version", "service_url", "host", "port", "sequence"}
 	present, err := protocol.DecodeFields(data, &trust, fields, false)
 	if err != nil || len(present) != len(fields) || !trust.valid(origin) {
-		return RelayTrust{}, fmt.Errorf("%w: %s", ErrInvalidLogin, path)
+		return RelayTrust{}, fmt.Errorf("%w: %s", ErrInvalidRelayTrust, path)
 	}
 	return trust, nil
 }
 
 // SaveRelayTrust records the relay and newest key set authorized for service.
+// It is ErrInvalidRelayTrust, and writes nothing, when t is not valid for
+// service.
 func (s *Store) SaveRelayTrust(service string, t RelayTrust) error {
 	origin, path, err := s.locate(service, "relays")
 	if err != nil {
 		return err
 	}
 	if !t.valid(origin) {
-		return ErrInvalidLogin
+		return ErrInvalidRelayTrust
 	}
 	data, err := json.Marshal(t)
 	if err != nil {
-		return ErrInvalidLogin
+		return ErrInvalidRelayTrust
 	}
 	return s.writeState(path, append(data, '\n'), "cloud", "relays")
 }
@@ -219,13 +231,15 @@ func (s *Store) cloudPath(name string) (string, error) {
 	return filepath.Join(s.root, "cloud", name), nil
 }
 
-// Load reads the login saved for service: ErrNotFound when there is none.
+// Load reads the login saved for service: ErrNotFound when there is none,
+// and ErrInvalidLogin when the file is not a valid login for service or is
+// too large.
 func (s *Store) Load(service string) (Login, error) {
 	origin, path, err := s.locate(service, "logins")
 	if err != nil {
 		return Login{}, err
 	}
-	data, err := s.readState(path, "cloud", "logins")
+	data, err := s.readState(path, ErrInvalidLogin, "cloud", "logins")
 	if err != nil {
 		return Login{}, err
 	}
@@ -237,8 +251,9 @@ func (s *Store) Load(service string) (Login, error) {
 }
 
 // readState reads the state file at path, in the package directory names
-// lead to: ErrNotFound when it, or a directory on the way, is absent.
-func (s *Store) readState(path string, names ...string) ([]byte, error) {
+// lead to: ErrNotFound when it, or a directory on the way, is absent, and
+// invalid, the error for the file's kind, when it is too large to be one.
+func (s *Store) readState(path string, invalid error, names ...string) ([]byte, error) {
 	dir, err := s.openDirs(false, names...)
 	if errors.Is(err, errAbsent) {
 		return nil, ErrNotFound
@@ -247,13 +262,14 @@ func (s *Store) readState(path string, names ...string) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = dir.Close() }()
-	return readIn(dir, filepath.Base(path))
+	return readIn(dir, filepath.Base(path), invalid)
 }
 
 // readIn applies the login's privacy and size rules to the state file name in
-// dir, a checked package directory: ErrNotFound when there is none. On
+// dir, a checked package directory: ErrNotFound when there is none, and
+// invalid, wrapped with the file's path, when it is over the size bound. On
 // Windows it opens the file so that a save can still replace it meanwhile.
-func readIn(dir *os.Root, name string) ([]byte, error) {
+func readIn(dir *os.Root, name string, invalid error) ([]byte, error) {
 	path := filepath.Join(dir.Name(), name)
 	f, _, err := openFile(dir, path)
 	if err != nil {
@@ -265,7 +281,7 @@ func readIn(dir *os.Root, name string) ([]byte, error) {
 		return nil, err
 	}
 	if len(data) > maxLogin {
-		return nil, fmt.Errorf("%w: %s", ErrInvalidLogin, path)
+		return nil, fmt.Errorf("%w: %s", invalid, path)
 	}
 	return data, nil
 }
