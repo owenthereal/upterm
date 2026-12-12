@@ -9,9 +9,11 @@ import (
 	"crypto/rand"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -600,11 +602,15 @@ func TestReadOnlyPrivateCommandsDropInput(t *testing.T) {
 
 // The host door failing at runtime does not end the session.
 func TestHostDoorFailureDoesNotEndTheSession(t *testing.T) {
-	h := startHost(t, &Server{Command: readsALine("UP", 0)})
+	logs := &recordingWriter{}
+	h := startHost(t, &Server{Command: readsALine("UP", 0), Logger: slog.New(slog.NewTextHandler(logs, nil))})
 	_, out, _ := h.connectHost(t, nil)
 	readUntil(t, out, "UP")
 
 	require.NoError(t, h.hostListener.Close())
+	require.Eventually(t, func() bool {
+		return bytes.Contains(logs.bytes(), []byte("attach socket stopped serving; command continues"))
+	}, harnessTimeout, 10*time.Millisecond, "losing the attach listener in a live session is warned")
 	time.Sleep(200 * time.Millisecond)
 	select {
 	case err := <-h.done:
@@ -613,6 +619,91 @@ func TestHostDoorFailureDoesNotEndTheSession(t *testing.T) {
 	}
 	_, guestOut := h.connectGuest(t)
 	readUntil(t, guestOut, "UP")
+}
+
+// A session's end leaves nothing waiting on the connections its clients keep
+// open, and does not close them.
+func TestSessionEndLeavesNoShutdownWaiter(t *testing.T) {
+	h := startHost(t, &Server{Command: readsALine("UP", 0)})
+	clients := map[string]*ssh.Client{"attach": h.dialHost(t), "guest": h.dialGuestClient(t)}
+	// A reply proves the connection is open and the door is tracking it. A
+	// request that wants no reply would race the transport's teardown.
+	answer := func(when string) {
+		for name, c := range clients {
+			_, _, err := c.SendRequest("keepalive@openssh.com", true, nil)
+			require.NoErrorf(t, err, "the %s connection %s", name, when)
+		}
+	}
+	answer("before the session ends")
+
+	h.stop(t)
+
+	require.Empty(t, shutdownWaiters(), "goroutines left waiting in the SSH library's Shutdown")
+	answer("after the session ended")
+}
+
+// The attach socket closing because the session ended is not a failure of
+// the attach socket.
+func TestSessionEndIsNotAnAttachSocketFailure(t *testing.T) {
+	logs := &recordingWriter{}
+	h := startHost(t, &Server{Command: readsALine("UP", 0), Logger: slog.New(slog.NewTextHandler(logs, nil))})
+	// A client that read the command's output came in through the door, so
+	// the door is serving and its Serve returns because of the stop below.
+	_, out, _ := h.connectHost(t, nil)
+	readUntil(t, out, "UP")
+
+	h.stop(t)
+
+	require.NotContains(t, string(logs.bytes()), "attach socket stopped serving")
+}
+
+// The guest door's listener closing because the session ended is not a lost
+// tunnel.
+func TestSessionEndIsNotALostTunnel(t *testing.T) {
+	reported := make(chan error, 1)
+	h := startHost(t, &Server{Command: readsALine("UP", 0), OnGuestServerStopped: func(err error) {
+		select {
+		case reported <- err:
+		default:
+		}
+	}})
+	// A guest that read the command's output came in through the door, so
+	// the door is serving and its Serve returns because of the stop below.
+	_, out := h.connectGuest(t)
+	readUntil(t, out, "UP")
+
+	h.stop(t)
+
+	// The callback runs on the guest door's goroutine, which has returned
+	// by the time ServeWithContext has: nothing can still be on its way.
+	select {
+	case err := <-reported:
+		t.Fatalf("the session's end was reported as a lost tunnel: %v", err)
+	default:
+	}
+}
+
+// shutdownWaiters returns the stack of every goroutine that the SSH
+// library's Shutdown started and that has not finished.
+func shutdownWaiters() []string {
+	buf := make([]byte, 64<<10)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	// Each goroutine's stack is one paragraph of the dump. The method's name
+	// is in the waiter's own frame and in its "created by" line.
+	var waiters []string
+	for stack := range strings.SplitSeq(string(buf), "\n\n") {
+		if strings.Contains(stack, "charm.land/ssh.(*Server).Shutdown") {
+			waiters = append(waiters, stack)
+		}
+	}
+	return waiters
 }
 
 // A host client leaving is not the session ending. The command keeps its pty

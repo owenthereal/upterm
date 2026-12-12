@@ -61,7 +61,7 @@ const (
 	// That Close sends cancel-streamlocal-forward and waits for the reply, and
 	// x/crypto answers global requests in order: a relay that accepted the
 	// session but never answered an earlier request — a keepalive, say — leaves
-	// the wait with nothing that can ever wake it. Shutdown closes this
+	// the wait with nothing that can ever wake it. The guest door closes this
 	// listener from a run.Group interrupt, so the wait held up the whole
 	// teardown: no final publication, no Release, and `session info` still
 	// reporting a ready session on a name nothing will give back.
@@ -247,8 +247,8 @@ func (c *ReverseTunnel) Close() {
 }
 
 // Listener returns the forwarded listener the guest server serves on, wrapped
-// so that whoever closes it — Shutdown, from an interrupt — cannot be left
-// waiting on a relay that has stopped replying.
+// so that whoever closes it — the guest door, from an interrupt — cannot be
+// left waiting on a relay that has stopped replying.
 func (c *ReverseTunnel) Listener() net.Listener {
 	return c.ln
 }

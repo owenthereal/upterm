@@ -184,31 +184,10 @@ func (h *hostHarness) dialGuest(t *testing.T, opts ...dialOption) (io.Writer, io
 		opt(&cfg)
 	}
 
-	raw, err := net.DialTimeout("tcp", h.addr, harnessTimeout)
+	client, raw, err := h.dialGuestConn(t, cfg)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	t.Cleanup(func() { _ = raw.Close() })
-	if err := raw.SetDeadline(time.Now().Add(cfg.deadline)); err != nil {
-		return nil, nil, nil, err
-	}
-	auth := []ssh.Signer{h.guestSigner}
-	if len(cfg.signers) > 0 {
-		auth = cfg.signers
-	}
-	conn, chans, reqs, err := ssh.NewClientConn(raw, h.addr, &ssh.ClientConfig{
-		Config: ssh.Config{RekeyThreshold: cfg.rekeyThreshold},
-		User:   "guest", Auth: []ssh.AuthMethod{ssh.PublicKeys(auth...)},
-		HostKeyCallback: ssh.FixedHostKey(h.hostKey),
-	})
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if cfg.requests != nil {
-		reqs = cfg.requests.serve(reqs)
-	}
-	client := ssh.NewClient(conn, chans, reqs)
-	t.Cleanup(func() { _ = client.Close() })
 	sess, err := client.NewSession()
 	if err != nil {
 		return nil, nil, nil, err
@@ -237,6 +216,56 @@ func (h *hostHarness) dialGuest(t *testing.T, opts ...dialOption) (io.Writer, io
 		return nil, nil, nil, err
 	}
 	return guestInput, guestOutput, sess, nil
+}
+
+// dialGuestClient completes the handshake on the guest door with the
+// harness's guest certificate and opens no session: an authenticated,
+// idle connection.
+func (h *hostHarness) dialGuestClient(t *testing.T, opts ...dialOption) *ssh.Client {
+	t.Helper()
+
+	cfg := dialConfig{deadline: harnessTimeout}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+
+	client, _, err := h.dialGuestConn(t, cfg)
+	require.NoError(t, err)
+	return client
+}
+
+// dialGuestConn is the connection half of dialGuest and dialGuestClient: the
+// guest's handshake, with nothing opened on it. It returns the socket as well
+// as the client, for a test that keeps the guest's end.
+func (h *hostHarness) dialGuestConn(t *testing.T, cfg dialConfig) (*ssh.Client, net.Conn, error) {
+	t.Helper()
+
+	raw, err := net.DialTimeout("tcp", h.addr, harnessTimeout)
+	if err != nil {
+		return nil, nil, err
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	if err := raw.SetDeadline(time.Now().Add(cfg.deadline)); err != nil {
+		return nil, nil, err
+	}
+	auth := []ssh.Signer{h.guestSigner}
+	if len(cfg.signers) > 0 {
+		auth = cfg.signers
+	}
+	conn, chans, reqs, err := ssh.NewClientConn(raw, h.addr, &ssh.ClientConfig{
+		Config: ssh.Config{RekeyThreshold: cfg.rekeyThreshold},
+		User:   "guest", Auth: []ssh.AuthMethod{ssh.PublicKeys(auth...)},
+		HostKeyCallback: ssh.FixedHostKey(h.hostKey),
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if cfg.requests != nil {
+		reqs = cfg.requests.serve(reqs)
+	}
+	client := ssh.NewClient(conn, chans, reqs)
+	t.Cleanup(func() { _ = client.Close() })
+	return client, raw, nil
 }
 
 // connectGuest is dialGuest for the usual case, where failing to connect is a
