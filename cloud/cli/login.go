@@ -40,8 +40,8 @@ func (m cloudMessage) Error() string { return string(m) }
 const (
 	// errLogoutUnconfirmed is a logout whose outcome is unknown: the
 	// credential may still work, so it stays saved for a retry.
-	errLogoutUnconfirmed = cloudMessage("Upterm Cloud logout is unconfirmed. Your local credential was kept so you can retry.")
-	errCloudUnavailable  = cloudMessage("Upterm Cloud is temporarily unavailable. Try again later.")
+	errLogoutUnconfirmed = cloudMessage("Logout is unconfirmed. Your local credential was kept so you can retry.")
+	errCloudUnavailable  = cloudMessage("Upterm is temporarily unavailable. Try again later.")
 )
 
 // loginCmd is upterm login. loginServer is the --login-server upterm host has
@@ -52,8 +52,8 @@ func loginCmd(loginServer *pflag.Flag) *cobra.Command {
 	var identity string
 	cmd := &cobra.Command{
 		Use:   "login",
-		Short: "Log in to Upterm Cloud",
-		Long: `Log in to an Upterm Cloud service, approving the login in a browser.
+		Short: "Log in to your Upterm account",
+		Long: `Log in to your Upterm account, approving the login in a browser.
 
 upterm login prints a web address and a code. In a local interactive terminal,
 it also tries to open the address in your browser. SSH sessions, redirected
@@ -64,24 +64,26 @@ Sign in and enter the code; once you approve the login there, upterm saves it
 for this user, in a file under upterm's state directory that only you can read.
 A new login replaces the one saved for that service.
 
-Upterm Cloud is an optional managed service in preview, and its commands may
-change. Logging in makes this service current for Upterm Cloud commands.
-Hosting and joining sessions without Upterm Cloud need no account.
+An account is optional: hosting and joining sessions need none. upterm uses
+--login-server, then UPTERM_LOGIN_SERVER, then your configuration, then your
+last login. If none is set, it uses https://cloud.upterm.dev.
 
 By default, upterm offers the public half of the SSH key that plain ssh would
 offer first without SSH configuration. Use -i to choose a key explicitly. A
-key added to your Upterm Cloud account by browser approval stays there after
-logout.
+key added to your account by browser approval stays there after logout.
 
-Before adding Upterm Cloud's relay keys to known_hosts, upterm asks for
+Before adding the service's relay keys to known_hosts, upterm asks for
 permission. Plain ssh does not refresh these keys. A computer used only for
 ssh keeps trusting a withdrawn relay key until the next upterm command that
-uses Upterm Cloud refreshes it. An SSH configuration that looks elsewhere for
+uses your account refreshes it. An SSH configuration that looks elsewhere for
 host keys does not see upterm's entries.
 
 Exit status: 0 once the login is saved; 1 when it is denied, its code expires,
 it can't be saved, or for a usage or configuration error.`,
-		Example: `  # Log in to the Upterm Cloud service at https://cloud.example:
+		Example: `  # Log in to your Upterm account:
+  upterm login
+
+  # Log in to a service at another address:
   upterm login --login-server https://cloud.example`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, args []string) error {
@@ -102,13 +104,18 @@ it can't be saved, or for a usage or configuration error.`,
 func logoutCmd(loginServer *pflag.Flag) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "logout",
-		Short: "Log out of Upterm Cloud",
-		Long: `Log out of an Upterm Cloud service: Upterm Cloud stops accepting the CLI
-login, and upterm removes it from this computer. Sessions already running are
-not stopped.
+		Short: "Log out of your Upterm account",
+		Long: `Log out of your Upterm account: the service stops accepting the login, and
+upterm removes it from this computer. Sessions already running are not
+stopped.
 
-If Upterm Cloud can't confirm the logout, the CLI login is kept, so you can
-run upterm logout again.
+If the service can't confirm the logout, the login is kept, so you can run
+upterm logout again.
+
+Logging out of your current service clears the remembered service. The next
+command uses UPTERM_LOGIN_SERVER or your configuration, else
+https://cloud.upterm.dev, and a login still saved for that service is used
+again. Logging out of another service leaves the remembered one as it is.
 
 Logging out leaves the relay host keys upterm added to known_hosts, and your
 permission to keep them current: the next login to this service refreshes
@@ -118,12 +125,12 @@ To undo that, remove from known_hosts the lines ending in
 https://cloud.example, and N is a number, and remove the file under
 cloud/relays in upterm's state directory whose service_url is that address.
 
-Upterm Cloud is an optional managed service in preview, and its commands may
-change.
+Exit status: 0 once the login is removed; 1 when there is none, when the
+service can't confirm the logout, or for a usage or configuration error.`,
+		Example: `  # Log out of your Upterm account:
+  upterm logout
 
-Exit status: 0 once the CLI login is removed; 1 when there is none, when
-Upterm Cloud can't confirm the logout, or for a usage or configuration error.`,
-		Example: `  # Log out of the Upterm Cloud service at https://cloud.example:
+  # Log out of a service at another address:
   upterm logout --login-server https://cloud.example`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, args []string) error {
@@ -138,7 +145,7 @@ Upterm Cloud can't confirm the logout, or for a usage or configuration error.`,
 // it. The URL is never repeated in an error: it can carry credentials.
 func cloudService(raw string) (string, *client.Client, error) {
 	if raw == "" {
-		return "", nil, errors.New("missing flag --login-server: the Upterm Cloud service's HTTPS origin, such as https://cloud.example")
+		return "", nil, errors.New("missing flag --login-server: the login server's HTTPS origin, such as https://cloud.example")
 	}
 	origin, err := protocol.CanonicalServiceURL(raw)
 	if err != nil {
@@ -339,20 +346,20 @@ func loginError(err error, origin string) error {
 	case errors.As(err, &apiErr):
 		switch code := apiErr.StatusCode; {
 		case code == http.StatusForbidden:
-			return cloudMessage("Upterm Cloud login was denied.")
+			return cloudMessage("The login was denied.")
 		case code == http.StatusGone:
 			return loginExpired(origin)
 		case code == http.StatusUnauthorized:
-			return cloudMessage("Upterm Cloud did not accept this login. Run " + hint("upterm login", "", origin) + " again.")
+			return cloudMessage("Upterm did not accept this login. Run " + hint("upterm login", "", origin) + " again.")
 		case code == http.StatusTooManyRequests || code >= 500:
 			return errCloudUnavailable
 		default:
-			return cloudMessage(fmt.Sprintf("Upterm Cloud refused the login (HTTP %d).", code))
+			return cloudMessage(fmt.Sprintf("Upterm refused the login (HTTP %d).", code))
 		}
 	case errors.Is(err, client.ErrUnavailable):
 		return errCloudUnavailable
 	case errors.Is(err, client.ErrInvalidResponse):
-		return cloudMessage("Upterm Cloud sent a login response upterm can't use.")
+		return cloudMessage("The login server sent a response upterm can't use.")
 	}
 	return err
 }
@@ -383,7 +390,7 @@ func logout(ctx context.Context, out io.Writer, loginServer string, supplied boo
 	case err == nil:
 		line = fmt.Sprintf("Logged out of %s.", origin)
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized:
-		line = fmt.Sprintf("Upterm Cloud did not recognize the CLI login for %s; removed it.", origin)
+		line = fmt.Sprintf("Upterm did not recognize the login for %s; removed it.", origin)
 	default:
 		return errLogoutUnconfirmed
 	}
@@ -402,7 +409,7 @@ func logout(ctx context.Context, out io.Writer, loginServer string, supplied boo
 		return err
 	}
 	if err := store.Delete(origin); err != nil {
-		return fmt.Errorf("the CLI login for %s no longer works, but could not be removed: %w", origin, err)
+		return fmt.Errorf("the login for %s no longer works, but could not be removed: %w", origin, err)
 	}
 	if err := store.ClearCurrent(origin); err != nil {
 		return err

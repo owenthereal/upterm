@@ -127,7 +127,7 @@ func sessionsRows(t *testing.T, out string) []map[string]any {
 	return rows
 }
 
-const sessionsUnavailable = "upterm: The sessions on your other computers could not be listed: Upterm Cloud is unavailable or refused.\n"
+const sessionsUnavailable = "upterm: The sessions on your other computers could not be listed: Upterm is unavailable or refused.\n"
 
 func TestListAllShowsAnotherLoginsSession(t *testing.T) {
 	f := startCloudService(t)
@@ -193,7 +193,7 @@ func TestListAllShowsAnotherLoginsSession(t *testing.T) {
 			require.Equal(t, "build-01", remote["computer"])
 			require.NotContains(t, remote, "adminSocket")
 			d := remote["delegation"].(map[string]any)
-			require.Equal(t, "Upterm Cloud", d["authority"])
+			require.Equal(t, "Upterm", d["authority"])
 			require.Equal(t, srv.URL, d["service"])
 			require.Equal(t, testAccountID, d["account"])
 			require.Equal(t, testOtherLoginID, d["login"])
@@ -401,7 +401,7 @@ func TestListAllWhenCloudIsDown(t *testing.T) {
 			require.Equal(t, 1, code)
 			want := sessionsUnavailable
 			if status == 401 {
-				want = "upterm: Upterm Cloud did not accept the CLI login for " + srv.URL + ", so the sessions on your other computers are not listed. Run upterm login --login-server " + srv.URL + " again.\n"
+				want = "upterm: Upterm did not accept the login for " + srv.URL + ", so the sessions on your other computers are not listed. Run upterm login --login-server " + srv.URL + " again.\n"
 			}
 			require.Equal(t, want, stderr)
 			require.Len(t, sessionsRows(t, out), 1)

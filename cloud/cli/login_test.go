@@ -219,7 +219,7 @@ func TestLoginNeedsAnHTTPSCloudURL(t *testing.T) {
 		for _, bad := range []string{"http://cloud.example", "https://user:secret@cloud.example", "https://cloud.example/v1?token=secret"} {
 			_, stderr, code = runCLI(t, cmd, "--login-server", bad)
 			require.Equal(t, 1, code, bad)
-			require.Equal(t, "upterm: --login-server: the Upterm Cloud service must be an HTTPS origin without credentials, path, query or fragment\n", stderr, bad)
+			require.Equal(t, "upterm: --login-server: the login server must be an HTTPS origin without credentials, path, query or fragment\n", stderr, bad)
 		}
 	}
 }
@@ -340,7 +340,7 @@ func TestLogoutKeepsExistingRun(t *testing.T) {
 		stderr  string
 	}{
 		{name: "confirmed", status: http.StatusNoContent, removed: true, stdout: "Logged out of ORIGIN.\n"},
-		{name: "unknown credential", status: http.StatusUnauthorized, removed: true, stdout: "Upterm Cloud did not recognize the CLI login for ORIGIN; removed it.\n"},
+		{name: "unknown credential", status: http.StatusUnauthorized, removed: true, stdout: "Upterm did not recognize the login for ORIGIN; removed it.\n"},
 		{name: "unavailable", status: http.StatusServiceUnavailable, stderr: unconfirmed},
 		{name: "rate limited", status: http.StatusTooManyRequests, stderr: unconfirmed},
 		{name: "server error", status: http.StatusInternalServerError, stderr: unconfirmed},
@@ -576,10 +576,10 @@ func TestLoginEndsWhenRefused(t *testing.T) {
 		status int
 		stderr string
 	}{
-		{http.StatusForbidden, "upterm: Upterm Cloud login was denied.\n"},
+		{http.StatusForbidden, "upterm: The login was denied.\n"},
 		{http.StatusGone, "upterm: The login code expired. Run upterm login --login-server " + testCloudURL + " again.\n"},
-		{http.StatusUnauthorized, "upterm: Upterm Cloud did not accept this login. Run upterm login --login-server " + testCloudURL + " again.\n"},
-		{http.StatusBadRequest, "upterm: Upterm Cloud refused the login (HTTP 400).\n"},
+		{http.StatusUnauthorized, "upterm: Upterm did not accept this login. Run upterm login --login-server " + testCloudURL + " again.\n"},
+		{http.StatusBadRequest, "upterm: Upterm refused the login (HTTP 400).\n"},
 	} {
 		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
 			isolateCloud(t, "")
@@ -656,7 +656,7 @@ func TestLoginAndLogoutEndWithTheirExitStatuses(t *testing.T) {
 	root := command.RootWith(Extension())
 	for path, want := range map[string]string{
 		"login":  "Exit status: 0 once the login is saved; 1 when it is denied, its code expires, it can't be saved, or for a usage or configuration error.",
-		"logout": "Exit status: 0 once the CLI login is removed; 1 when there is none, when Upterm Cloud can't confirm the logout, or for a usage or configuration error.",
+		"logout": "Exit status: 0 once the login is removed; 1 when there is none, when the service can't confirm the logout, or for a usage or configuration error.",
 	} {
 		c, _, err := root.Find([]string{path})
 		require.NoError(t, err, path)

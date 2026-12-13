@@ -172,7 +172,7 @@ func TestLoggingOutOfAnotherServiceReturnsToTheDefaultAccount(t *testing.T) {
 	stdout, stderr, code = runBuilt(t, trustingBinary(t), []string{"UPTERMTEST_CA_FILE=" + f.caFile, "HTTPS_PROXY=" + proxy}, "whoami")
 	require.Equal(t, 1, code)
 	require.Equal(t, "owner at https://cloud.upterm.dev (expires "+saved.CredentialExpiresAt.UTC().Format("2006-01-02")+")\n", stdout)
-	require.Equal(t, "upterm: Upterm Cloud could not confirm this login just now.\n", stderr)
+	require.Equal(t, "upterm: Upterm could not confirm this login just now.\n", stderr)
 	targets := proxied()
 	require.NotEmpty(t, targets)
 	for _, target := range targets {
@@ -216,7 +216,7 @@ func TestAnExplicitlyEmptyCloudURLChangesNothing(t *testing.T) {
 				stdout, stderr, code := f.upterm(t, args...)
 				require.Equal(t, 1, code)
 				require.Empty(t, stdout)
-				require.Equal(t, "upterm: --login-server is empty. Give the service's HTTPS origin, or leave the flag out to use the remembered service.\n", stderr)
+				require.Equal(t, "upterm: --login-server is empty. Give the login server's HTTPS origin, or leave the flag out.\n", stderr)
 				after, err := os.ReadFile(loginFile(t, f.origin))
 				require.NoError(t, err)
 				require.Equal(t, before, after)

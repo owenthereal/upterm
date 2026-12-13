@@ -117,7 +117,7 @@ func relayChanged(origin string, a protocol.RelayAddress) string {
 	return fmt.Sprintf("%s now names a different relay, %s. Run upterm login in a terminal to set up plain ssh for it.", origin, net.JoinHostPort(a.Host, strconv.Itoa(int(a.Port))))
 }
 func relayAdded(file, host string) string {
-	return fmt.Sprintf("Added the relay's host keys to %s. Plain ssh to %s will not ask about them; upterm refreshes them whenever you use Upterm Cloud.", file, host)
+	return fmt.Sprintf("Added the relay's host keys to %s. Plain ssh to %s will not ask about them; upterm refreshes them whenever you use your Upterm account.", file, host)
 }
 
 const relayNoTerminal = "Plain ssh was not set up: upterm asks before it trusts a relay, and there is no terminal to ask in. Run upterm login in a terminal to set it up."

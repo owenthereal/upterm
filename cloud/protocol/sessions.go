@@ -18,7 +18,7 @@ var (
 	ErrInvalidRelayAddress = errors.New("invalid relay address")
 	// ErrInvalidSessionList is a session list that is malformed or not
 	// answered to the login it is checked against.
-	ErrInvalidSessionList = errors.New("invalid Cloud session list")
+	ErrInvalidSessionList = errors.New("invalid session list")
 )
 
 // RelayAddress is where guests reach a relay, without the host keys a

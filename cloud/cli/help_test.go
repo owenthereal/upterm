@@ -57,7 +57,7 @@ func helpSection(t *testing.T, text, heading string) string {
 }
 func TestCloudCommandsAreSetApartInHelp(t *testing.T) {
 	text := renderedHelp(t, helpRoot(t))
-	cloud := helpSection(t, text, "Upterm Cloud (optional, preview):")
+	cloud := helpSection(t, text, "Upterm account (optional):")
 	available := helpSection(t, text, "Available Commands:")
 	entries := regexp.MustCompile(`(?m)^  ([a-z-]+) +[^\n]+$`)
 	want := map[string]bool{"login": false, "logout": false, "whoami": false}
@@ -86,10 +86,10 @@ func TestCloudCommandsAreSetApartInHelp(t *testing.T) {
 func TestHostHelpHasACloudHeading(t *testing.T) {
 	host := helpCommand(t, helpRoot(t), "host")
 	text := renderedHelp(t, host)
-	cloud := helpSection(t, text, "Upterm Cloud:")
+	cloud := helpSection(t, text, "Upterm account:")
 	for _, name := range []string{"as", "login-server"} {
 		if !regexp.MustCompile(`(?m)^\s+--` + name + `(?:\s|=)`).MatchString(cloud) {
-			t.Errorf("--%s is not under Upterm Cloud:\n%s", name, cloud)
+			t.Errorf("--%s is not under Upterm account:\n%s", name, cloud)
 		}
 	}
 	flag := host.PersistentFlags().Lookup("as")
@@ -111,7 +111,7 @@ func TestHostHelpHasACloudHeading(t *testing.T) {
 		}
 	}
 	long := strings.Join(strings.Fields(host.Long), " ")
-	for _, phrase := range []string{"--as", "upterm login", "per-service user", "command line", "environment", "configuration", "ignored", "notice", "preview", "may change", "for that run", "optional managed service"} {
+	for _, phrase := range []string{"--as", "upterm login", "per-service user", "command line", "environment", "configuration", "ignored", "notice", "for that run", "--login-server", "It is not the relay"} {
 		if !strings.Contains(long, phrase) {
 			t.Errorf("host long help lacks %q", phrase)
 		}
@@ -125,7 +125,7 @@ func TestAsHelpNamesTheNameAlone(t *testing.T) {
 	if flag == nil {
 		t.Fatal("missing --as")
 	}
-	const want = "Host on Upterm Cloud as NAME, at your session address USERNAME+NAME, where only you can join it."
+	const want = "Host as NAME at USERNAME+NAME on your Upterm account, where only you can join."
 	if flag.Usage != want {
 		t.Errorf("--as help = %q, want %q", flag.Usage, want)
 	}
@@ -134,8 +134,8 @@ func TestEveryCloudCommandEndsWithItsExitStatuses(t *testing.T) {
 	_ = helpRoot(t)
 	want := map[string]string{
 		"login":  "Exit status: 0 once the login is saved; 1 when it is denied, its code expires, it can't be saved, or for a usage or configuration error.",
-		"logout": "Exit status: 0 once the CLI login is removed; 1 when there is none, when Upterm Cloud can't confirm the logout, or for a usage or configuration error.",
-		"whoami": "Exit status: 0 when Upterm Cloud confirms the login; 1 when there is no CLI login, Upterm Cloud does not accept or cannot confirm it, the account is suspended, or for a usage or configuration error.",
+		"logout": "Exit status: 0 once the login is removed; 1 when there is none, when the service can't confirm the logout, or for a usage or configuration error.",
+		"whoami": "Exit status: 0 when the service confirms the login; 1 when there is no login, the service does not accept or cannot confirm it, the account is suspended, or for a usage or configuration error.",
 	}
 	commands := cli.Extension().Commands()
 	if len(commands) != len(want) {
@@ -156,16 +156,16 @@ func TestEveryCloudCommandEndsWithItsExitStatuses(t *testing.T) {
 			if !strings.HasSuffix(long, tail) {
 				t.Errorf("wrong exit-status suffix:\n%s\nwant suffix:\n%s", long, tail)
 			}
-			for _, phrase := range []string{"optional", "managed", "preview", "may change"} {
-				if !strings.Contains(long, phrase) {
-					t.Errorf("long help lacks %q", phrase)
+			for _, phrase := range []string{"Upterm Cloud", "managed", "preview", "may change", "CLI login"} {
+				if strings.Contains(long, phrase) {
+					t.Errorf("long help contains %q", phrase)
 				}
 			}
-			if cmd.Name() == "whoami" && !strings.Contains(long, "preview and may change") {
-				t.Error("whoami lost its preview and may change wording")
+			if cmd.Name() == "login" && !strings.Contains(long, "An account is optional") {
+				t.Error("login lost its account is optional wording")
 			}
 			if cmd.Name() == "login" {
-				for _, phrase := range []string{"public half", "first without SSH configuration", "-i", "browser approval", "after logout", "known_hosts", "permission", "Plain ssh does not refresh", "withdrawn", "next upterm command that uses Upterm Cloud", "looks elsewhere for host keys", "does not see upterm's entries", "--no-browser", "BROWSER"} {
+				for _, phrase := range []string{"public half", "first without SSH configuration", "-i", "browser approval", "after logout", "known_hosts", "permission", "Plain ssh does not refresh", "withdrawn", "next upterm command that uses your account", "looks elsewhere for host keys", "does not see upterm's entries", "--no-browser", "BROWSER"} {
 					if !strings.Contains(long, phrase) {
 						t.Errorf("login long help lacks %q", phrase)
 					}
@@ -202,6 +202,28 @@ func TestHelpNoLongerNamesTheRemovedFlag(t *testing.T) {
 	}
 	for _, flag := range ext.HostFlags {
 		check("host --"+flag.Flag.Name, flag.Flag.Usage)
+	}
+}
+
+func TestHelpNamesOneProduct(t *testing.T) {
+	root := helpRoot(t)
+	var walk func(*cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		text := renderedHelp(t, cmd)
+		for _, phrase := range []string{"Upterm Cloud", "preview", "may change", "cloud-url"} {
+			if strings.Contains(text, phrase) {
+				t.Errorf("%s help contains %q:\n%s", cmd.CommandPath(), phrase, text)
+			}
+		}
+		for _, child := range cmd.Commands() {
+			walk(child)
+		}
+	}
+	walk(root)
+	login := strings.Join(strings.Fields(renderedHelp(t, helpCommand(t, root, "login"))), " ")
+	const want = "upterm uses --login-server, then UPTERM_LOGIN_SERVER, then your configuration, then your last login. If none is set, it uses https://cloud.upterm.dev."
+	if !strings.Contains(login, want) {
+		t.Errorf("login help lacks %q:\n%s", want, login)
 	}
 }
 

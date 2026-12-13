@@ -31,7 +31,7 @@ const (
 	testPollSecret = "utc1_sentinel-poll-secret"
 	testCloudURL   = "https://cloud.test"
 	pollPath       = "/v1/logins/poll"
-	unconfirmed    = "upterm: Upterm Cloud logout is unconfirmed. Your local credential was kept so you can retry.\n"
+	unconfirmed    = "upterm: Logout is unconfirmed. Your local credential was kept so you can retry.\n"
 )
 
 func TestMain(m *testing.M) {

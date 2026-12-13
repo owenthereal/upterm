@@ -135,7 +135,7 @@ func TestAnonymousSessionSettingsDoNotBlockCloudMode(t *testing.T) {
 			env := append([]string{"UPTERMTEST_CA_FILE=" + f.caFile}, tc.env...)
 			stdout, stderr, code := runBuilt(t, trustingBinary(t), env, "host", "--as", "work", "--login-server", f.origin, "--detach", "--accept", "-o", "json", "--", "true")
 			require.Equal(t, 0, code, stderr)
-			require.Equal(t, "upterm: ignoring "+strings.ReplaceAll(tc.source, "CONFIG", utils.UptermConfigFilePath())+": this session is hosted through Upterm Cloud (--as)\n", stderr)
+			require.Equal(t, "upterm: ignoring "+strings.ReplaceAll(tc.source, "CONFIG", utils.UptermConfigFilePath())+": this session is hosted with your Upterm account (--as)\n", stderr)
 			f.awaitExit(t)
 			var info struct{ Host string }
 			require.NoError(t, json.Unmarshal([]byte(stdout), &info))
@@ -160,7 +160,7 @@ func TestAnonymousSessionSettingsDoNotBlockCloudMode(t *testing.T) {
 			stdout, stderr, code := f.upterm(t, append(args, "--", "true")...)
 			require.Equal(t, 1, code)
 			require.Empty(t, stdout)
-			require.Equal(t, "upterm: Hosting on Upterm Cloud (--as) cannot be combined with "+tc.flag+".\nRun without --as to use that option.\n", stderr)
+			require.Equal(t, "upterm: Hosting with your Upterm account (--as) cannot be combined with "+tc.flag+".\nRun without --as to use that option.\n", stderr)
 			starts, _ := f.sent()
 			require.Empty(t, starts)
 		})
@@ -203,9 +203,9 @@ func TestCloudHostPreparation(t *testing.T) {
 	require.Equal(t, "work", p.DefaultName)
 	require.Equal(t, []byte("https://cloud.example"), p.Payload)
 	require.Equal(t, []string{
-		"ignoring UPTERM_SERVER: this session is hosted through Upterm Cloud (--as)",
-		"ignoring the proxy key in " + utils.UptermConfigFilePath() + ": this session is hosted through Upterm Cloud (--as)",
-		"ignoring the authorized-user key in " + utils.UptermConfigFilePath() + ": this session is hosted through Upterm Cloud (--as)",
+		"ignoring UPTERM_SERVER: this session is hosted with your Upterm account (--as)",
+		"ignoring the proxy key in " + utils.UptermConfigFilePath() + ": this session is hosted with your Upterm account (--as)",
+		"ignoring the authorized-user key in " + utils.UptermConfigFilePath() + ": this session is hosted with your Upterm account (--as)",
 	}, p.Notices)
 }
 

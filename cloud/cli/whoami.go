@@ -17,17 +17,13 @@ import (
 func whoamiCmd(loginServer *pflag.Flag) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "whoami",
-		Short: "Show the Upterm Cloud CLI login",
-		Long: `Confirm the CLI login with Upterm Cloud and show its account, service,
-login label and expiry. If Upterm Cloud cannot confirm it, show the saved
-values.
+		Short: "Show the Upterm login",
+		Long: `Confirm the login with the service and show its account, service, login label
+and expiry. If the service cannot confirm it, show the saved values.
 
-Part of Upterm Cloud, an optional managed service whose commands are in
-preview and may change.
-
-Exit status: 0 when Upterm Cloud confirms the login; 1 when there is no CLI
-login, Upterm Cloud does not accept or cannot confirm it, the account is
-suspended, or for a usage or configuration error.`,
+Exit status: 0 when the service confirms the login; 1 when there is no login,
+the service does not accept or cannot confirm it, the account is suspended, or
+for a usage or configuration error.`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, args []string) error {
 			origin, api, err := chosenService(loginServer.Value.String(), c.Flags().Changed(loginServerFlag))
@@ -45,7 +41,7 @@ suspended, or for a usage or configuration error.`,
 			if err != nil {
 				var apiErr *client.APIError
 				if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized {
-					return cloudMessage("Upterm Cloud did not accept the CLI login for " + origin + ". Run " + hint("upterm login", "", origin) + " again.")
+					return cloudMessage("Upterm did not accept the login for " + origin + ". Run " + hint("upterm login", "", origin) + " again.")
 				}
 				if _, writeErr := fmt.Fprintf(c.OutOrStdout(), "%s at %s (expires %s)\n", login.Username, origin, login.CredentialExpiresAt.UTC().Format("2006-01-02")); writeErr != nil {
 					return writeErr
@@ -53,7 +49,7 @@ suspended, or for a usage or configuration error.`,
 				if apiErr != nil && apiErr.StatusCode == http.StatusForbidden && apiErr.Code == protocol.CodeAccountSuspended {
 					return cloudMessage("This account is suspended.")
 				}
-				return cloudMessage("Upterm Cloud could not confirm this login just now.")
+				return cloudMessage("Upterm could not confirm this login just now.")
 			}
 			if _, err := fmt.Fprintf(c.OutOrStdout(), "%s at %s (login %q, expires %s)\n", info.Username, origin, info.Label, info.CredentialExpiresAt.UTC().Format("2006-01-02")); err != nil {
 				return err

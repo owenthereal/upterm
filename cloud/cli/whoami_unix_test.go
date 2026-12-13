@@ -260,13 +260,13 @@ func TestWhoamiOutcomes(t *testing.T) {
 			case "not logged in bare":
 				wantErr = "upterm: Not logged in. Run upterm login.\n"
 			case "empty":
-				wantErr = "upterm: --login-server is empty. Give the service's HTTPS origin, or leave the flag out to use the remembered service.\n"
+				wantErr = "upterm: --login-server is empty. Give the login server's HTTPS origin, or leave the flag out.\n"
 			case "not accepted":
-				wantErr = "upterm: Upterm Cloud did not accept the CLI login for " + srv.URL + ". Run upterm login --login-server " + srv.URL + " again.\n"
+				wantErr = "upterm: Upterm did not accept the login for " + srv.URL + ". Run upterm login --login-server " + srv.URL + " again.\n"
 			case "suspended":
 				wantErr = "upterm: This account is suspended.\n"
 			case "unconfirmed":
-				wantErr = "upterm: Upterm Cloud could not confirm this login just now.\n"
+				wantErr = "upterm: Upterm could not confirm this login just now.\n"
 			}
 			require.Equal(t, wantErr, stderr)
 			if !tc.noLogin {
@@ -375,9 +375,9 @@ func TestWhoamiHelpAndArguments(t *testing.T) {
 	require.Equal(t, "whoami", cmd.Name())
 	require.Nil(t, cmd.Flags().Lookup("output"))
 	require.Nil(t, cmd.Flags().ShorthandLookup("o"))
-	require.Contains(t, cmd.Long, "Upterm Cloud")
-	require.Contains(t, cmd.Long, "preview and may change")
-	require.True(t, strings.HasSuffix(strings.Join(strings.Fields(cmd.Long), " "), "Exit status: 0 when Upterm Cloud confirms the login; 1 when there is no CLI login, Upterm Cloud does not accept or cannot confirm it, the account is suspended, or for a usage or configuration error."))
+	require.NotContains(t, cmd.Long, "Upterm Cloud")
+	require.NotContains(t, cmd.Long, "preview")
+	require.True(t, strings.HasSuffix(strings.Join(strings.Fields(cmd.Long), " "), "Exit status: 0 when the service confirms the login; 1 when there is no login, the service does not accept or cannot confirm it, the account is suspended, or for a usage or configuration error."))
 	for _, args := range [][]string{{"whoami", "-o", "json"}, {"whoami", "extra"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			isolateCloud(t, "")

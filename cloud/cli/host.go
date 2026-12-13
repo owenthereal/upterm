@@ -69,10 +69,10 @@ func prepare(ctx context.Context, opts command.HostOptions) (command.Prepared, e
 			continue
 		}
 		if v.Source == command.SourceCommandLine {
-			return command.Prepared{}, cloudMessage("Hosting on Upterm Cloud (--as) cannot be combined with " + flagSource(name, v.Source) + ".\n" +
+			return command.Prepared{}, cloudMessage("Hosting with your Upterm account (--as) cannot be combined with " + flagSource(name, v.Source) + ".\n" +
 				"Run without --as to use that option.")
 		}
-		notices = append(notices, "ignoring "+flagSource(name, v.Source)+": this session is hosted through Upterm Cloud (--as)")
+		notices = append(notices, "ignoring "+flagSource(name, v.Source)+": this session is hosted with your Upterm account (--as)")
 	}
 	name, err := asName(as.Value)
 	if err != nil {
@@ -132,16 +132,16 @@ const (
 )
 
 var (
-	errReservationExpired = cloudMessage("The Upterm Cloud reservation expired before startup. No command was launched. Run the host command again.")
-	errStartUnknown       = cloudMessage("Upterm Cloud start outcome is unknown. No command was launched. Run the host command again; Upterm Cloud will check the address before starting.")
-	errOwnershipUnchecked = cloudMessage("Could not verify local session ownership. No Cloud session was replaced.")
+	errReservationExpired = cloudMessage("The reservation expired before startup. No command was launched. Run the host command again.")
+	errStartUnknown       = cloudMessage("The start's outcome is unknown. No command was launched. Run the host command again; Upterm will check the address before starting.")
+	errOwnershipUnchecked = cloudMessage("Could not verify local session ownership. No session was replaced.")
 )
 
 // What a Cloud session's record shows about it, which upterm's banner,
 // session info and notices name it by: the service's setup page, and the
 // line about it under the ways in.
 const (
-	cloudAuthority = "Upterm Cloud"
+	cloudAuthority = "Upterm"
 	setupLinkLabel = "Add another device"
 )
 
@@ -278,7 +278,7 @@ func startUnlessRunning(ctx context.Context, c *client.Client, origin string, lo
 			return cloudStart{}, err
 		}
 		request.SupersedeSessionID = occupied.CurrentSessionID
-		logger.Info("superseding this login's Cloud session, which nothing running here is", "superseded", occupied.CurrentSessionID)
+		logger.Info("superseding this login's session, which nothing running here is", "superseded", occupied.CurrentSessionID)
 		started, err = startCloudSession(ctx, c, login, request, logger)
 	}
 	if err != nil {
@@ -337,7 +337,7 @@ func startCloudSession(ctx context.Context, c *client.Client, login credential.L
 		if err == nil || !startUnknown(err) || ctx.Err() != nil || attempt == startAttempts {
 			return cloudStart{result: result, sentAt: sentAt}, err
 		}
-		logger.Warn("the Upterm Cloud start's outcome is unknown; sending the same start again", "attempt", attempt, "error", err)
+		logger.Warn("the start's outcome is unknown; sending the same start again", "attempt", attempt, "error", err)
 		if err := sleepContext(ctx, startRetryWait); err != nil {
 			return cloudStart{}, err
 		}
@@ -362,7 +362,7 @@ func startError(err error, origin string, login credential.Login, name string) e
 	address := sessionAddress(login, name)
 	belongsElsewhere := cloudMessage(address + " is held by a session from an earlier or different login.\n" +
 		"Stop that session at " + origin + ", then try again.")
-	notAccepted := cloudMessage(fmt.Sprintf("Upterm Cloud did not accept the CLI login for %s. Run %s again.", origin, hint("upterm login", "", origin)))
+	notAccepted := cloudMessage(fmt.Sprintf("Upterm did not accept the login for %s. Run %s again.", origin, hint("upterm login", "", origin)))
 	var apiErr *client.APIError
 	switch {
 	case errors.Is(err, client.ErrReservationExpired):
@@ -395,7 +395,7 @@ func startError(err error, origin string, login credential.Login, name string) e
 		case code >= http.StatusInternalServerError:
 			return errStartUnknown
 		}
-		return cloudMessage(fmt.Sprintf("Upterm Cloud refused to start the session (HTTP %d). No command was launched.", apiErr.StatusCode))
+		return cloudMessage(fmt.Sprintf("Upterm refused to start the session (HTTP %d). No command was launched.", apiErr.StatusCode))
 	case startUnknown(err):
 		return errStartUnknown
 	}

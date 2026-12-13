@@ -251,18 +251,18 @@ func TestCloudServiceBindingAtTheCommandLine(t *testing.T) {
 				assert.Equal(t, wantCalls, counts)
 				assert.NotContains(t, stderr, errEmptyService.Error())
 				wantOut := ""
-				wantErr := "upterm: Upterm Cloud is temporarily unavailable. Try again later.\n"
+				wantErr := "upterm: Upterm is temporarily unavailable. Try again later.\n"
 				switch command.name {
 				case "logout":
-					wantErr = "upterm: Upterm Cloud logout is unconfirmed. Your local credential was kept so you can retry.\n"
+					wantErr = "upterm: Logout is unconfirmed. Your local credential was kept so you can retry.\n"
 				case "whoami":
 					wantOut = "owner at " + origin + " (expires " + login.CredentialExpiresAt.UTC().Format("2006-01-02") + ")\n"
-					wantErr = "upterm: Upterm Cloud could not confirm this login just now.\n"
+					wantErr = "upterm: Upterm could not confirm this login just now.\n"
 				case "host":
-					wantErr = "upterm: Upterm Cloud start outcome is unknown. No command was launched. Run the host command again; Upterm Cloud will check the address before starting.\n"
+					wantErr = "upterm: The start's outcome is unknown. No command was launched. Run the host command again; Upterm will check the address before starting.\n"
 					wantErr += "(see " + utils.UptermLogFilePath() + ")\n"
 				case "list all":
-					wantErr = "upterm: The sessions on your other computers could not be listed: Upterm Cloud is unavailable or refused.\n"
+					wantErr = "upterm: The sessions on your other computers could not be listed: Upterm is unavailable or refused.\n"
 				}
 				assert.Equal(t, wantOut, stdout)
 				assert.Equal(t, wantErr, stderr)

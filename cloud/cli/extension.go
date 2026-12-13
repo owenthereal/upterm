@@ -17,7 +17,7 @@ import (
 //     commands alike, which config.yaml holds in the extension's entry.
 func Extension() *command.Extension {
 	flags := pflag.NewFlagSet("cloud", pflag.ContinueOnError)
-	flags.String(asFlag, "", "Host on Upterm Cloud as NAME, at your session address USERNAME+NAME, where only you can join it.")
+	flags.String(asFlag, "", "Host as NAME at USERNAME+NAME on your Upterm account, where only you can join.")
 	flags.String(loginServerFlag, "", loginServerHelp)
 	// One flag, on upterm host and the Cloud commands: whichever runs, its
 	// value comes from the same variable and the same config key.
@@ -25,18 +25,18 @@ func Extension() *command.Extension {
 	return &command.Extension{
 		Name: "cloud",
 		Help: command.ExtensionHelp{
-			Commands:  "Upterm Cloud (optional, preview)",
+			Commands:  "Upterm account (optional)",
 			Note:      "Hosting and joining sessions need no account.",
-			HostFlags: "Upterm Cloud",
-			HostExample: `  # Host a Cloud session at the session address USERNAME+work.
+			HostFlags: "Upterm account",
+			HostExample: `  # Host a session at your session address USERNAME+work.
   upterm host --as work`,
-			HostLong: `Use --as NAME to host at your account's session address on Upterm Cloud after
-running upterm login. Upterm Cloud is an optional managed service in preview,
-and its flags may change. Hosting on Upterm Cloud cannot be combined with
---server, --known-hosts, --skip-host-key-check, --proxy, --authorized-keys,
---authorized-user or a per-service user flag on the command line. Values for
-those settings in the environment or configuration are ignored with a notice
-for that run.`,
+			HostLong: `Use --as NAME to host at your Upterm account's session address after running
+upterm login. --login-server names the service that holds your account. It is
+not the relay: --server names the relay for sessions without an account.
+Hosting with --as cannot be combined with --server, --known-hosts,
+--skip-host-key-check, --proxy, --authorized-keys, --authorized-user or a
+per-service user flag on the command line. Values for those settings in the
+environment or configuration are ignored with a notice for that run.`,
 		},
 		Commands: func() []*cobra.Command {
 			return []*cobra.Command{loginCmd(loginServer), logoutCmd(loginServer), whoamiCmd(loginServer)}

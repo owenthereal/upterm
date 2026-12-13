@@ -11,7 +11,7 @@ import (
 	"github.com/owenthereal/upterm/utils"
 )
 
-const errEmptyService = cloudMessage("--login-server is empty. Give the service's HTTPS origin, or leave the flag out to use the remembered service.")
+const errEmptyService = cloudMessage("--login-server is empty. Give the login server's HTTPS origin, or leave the flag out.")
 
 // defaultLoginServer is the service used when none is given, configured or remembered.
 const defaultLoginServer = "https://cloud.upterm.dev"

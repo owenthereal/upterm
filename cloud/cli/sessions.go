@@ -44,7 +44,7 @@ func remoteSessions(loginServer *pflag.Flag) func(context.Context, io.Writer) ([
 		if err != nil {
 			return nil, err
 		}
-		unavailable := cloudMessage("The sessions on your other computers could not be listed: Upterm Cloud is unavailable or refused.")
+		unavailable := cloudMessage("The sessions on your other computers could not be listed: Upterm is unavailable or refused.")
 		p, err := credential.New(utils.UptermStateDir()).Load(origin)
 		if errors.Is(err, credential.ErrNotFound) {
 			return nil, cloudMessage("Not logged in, so the sessions on your other computers are not listed. Run " + hint("upterm login", "", origin) + ".")
@@ -60,7 +60,7 @@ func remoteSessions(loginServer *pflag.Flag) func(context.Context, io.Writer) ([
 			if err != nil {
 				var apiErr *client.APIError
 				if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized {
-					return nil, cloudMessage("Upterm Cloud did not accept the CLI login for " + origin + ", so the sessions on your other computers are not listed. Run " + hint("upterm login", "", origin) + " again.")
+					return nil, cloudMessage("Upterm did not accept the login for " + origin + ", so the sessions on your other computers are not listed. Run " + hint("upterm login", "", origin) + " again.")
 				}
 				return nil, unavailable
 			}
@@ -70,7 +70,7 @@ func remoteSessions(loginServer *pflag.Flag) func(context.Context, io.Writer) ([
 			}
 			for _, s := range page.Sessions {
 				_, name, _ := strings.Cut(s.CanonicalAddress, "+")
-				rows = append(rows, command.RemoteSession{Name: name, Status: s.Phase, Address: s.CanonicalAddress, Command: s.CommandLabel, Relay: relay, Computer: s.LoginLabel, Authority: "Upterm Cloud", Service: origin, Account: p.AccountID, Login: s.LoginID, SessionID: s.SessionID})
+				rows = append(rows, command.RemoteSession{Name: name, Status: s.Phase, Address: s.CanonicalAddress, Command: s.CommandLabel, Relay: relay, Computer: s.LoginLabel, Authority: "Upterm", Service: origin, Account: p.AccountID, Login: s.LoginID, SessionID: s.SessionID})
 			}
 			if page.Next == "" {
 				break
