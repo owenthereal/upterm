@@ -492,6 +492,13 @@ func Test_WebSocketProxy_AGuestEndingItsWebSocketIsNotAnError(t *testing.T) {
 		{"the guest sends a close frame", func(_ *testing.T, guest *websocket.Conn, _ *net.TCPConn) {
 			_ = guest.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
 		}, nil},
+		{"the guest resets the connection", func(t *testing.T, guest *websocket.Conn, node *net.TCPConn) {
+			require.NoError(t, guest.WriteMessage(websocket.BinaryMessage, []byte("x")))
+			_, err := io.ReadFull(node, make([]byte, 1))
+			require.NoError(t, err)
+			require.NoError(t, guest.NetConn().(*net.TCPConn).SetLinger(0))
+			require.NoError(t, guest.Close())
+		}, nil},
 		{"the node resets the connection", func(t *testing.T, guest *websocket.Conn, node *net.TCPConn) {
 			// Only once a byte has come through, which the handler forwards
 			// only after its dial has returned. Accept returns as soon as the

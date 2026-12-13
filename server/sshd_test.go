@@ -1356,6 +1356,97 @@ func Test_sshd_ReleasesACancelledForwardWhileItsHostStays(t *testing.T) {
 	})
 }
 
+// When the sshd gives up on a silent host, it closes its own connection
+// while the guest's open is still waiting. No proxy refusal comes back.
+func Test_sshd_WarnsWhenASilentHostLeavesAnOpenUnanswered(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := &logRecorder{}
+		s := newBubbleSSHD(t, func(d *sshd) { d.Logger = slog.New(logs) })
+		host := newProven(t)
+		client, freeze := s.dialFreezable(t, "host")
+		incoming := client.HandleChannelOpen(forwardedStreamlocalChannelType)
+		ok, body := host.register(t, client, "host", 1)
+		require.True(t, ok, string(body))
+		ok, reason := forwardRequest(t, client, streamlocalForwardChannelType, host.id())
+		require.True(t, ok, reason)
+
+		guest, err := s.network.Session().Dial(host.id())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = guest.Close() })
+		require.NotNil(t, <-incoming)
+		freeze()
+		timing := liveness.DefaultTiming
+		requireSessionClosesAt(t, s, host.id(), time.Now().Add(timing.Interval+timing.Bound))
+		require.Equal(t, []string{"WARN closing a host connection that went silent", "WARN error opening channel"}, logs.atLeast(slog.LevelWarn))
+		_, err = guest.Read(make([]byte, 1))
+		require.ErrorIs(t, err, io.EOF)
+	})
+}
+
+// A reconnecting host can receive an open before its SSH client has
+// installed the forward. Only that refusal warrants a second attempt.
+func Test_sshd_GuestRacesForwardSetup(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reason ssh.RejectionReason
+		msg    string
+		cancel bool
+		opens  int
+		want   string
+	}{
+		{"forward becomes ready", ssh.Prohibited, "no forward for address", false, 2, ""},
+		{"forward stays missing", ssh.Prohibited, "no forward for address", false, 2, "ERROR error opening channel"},
+		{"host cancelled the forward", ssh.Prohibited, "no forward for address", true, 1, "WARN error opening channel"},
+		{"another prohibition", ssh.Prohibited, "denied", false, 1, "ERROR error opening channel"},
+		{"another reason", ssh.ConnectionFailed, "no forward for address", false, 1, "ERROR error opening channel"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				logs := &logRecorder{}
+				s := newBubbleSSHD(t, func(d *sshd) { d.Logger = slog.New(logs) })
+				client := s.dial(t)
+				incoming := client.HandleChannelOpen(forwardedStreamlocalChannelType)
+				id := s.createSession(t, client)
+				ok, body := forwardRequest(t, client, streamlocalForwardChannelType, id)
+				require.True(t, ok, body)
+				guest, err := s.network.Session().Dial(id)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = guest.Close() })
+				first := <-incoming
+				if tc.cancel {
+					ok, body = forwardRequest(t, client, cancelStreamlocalForwardChannelType, id)
+					require.True(t, ok, body)
+				}
+				require.NoError(t, first.Reject(tc.reason, tc.msg))
+				synctest.Wait() // The refusal has reached the relay.
+				require.Len(t, incoming, tc.opens-1)
+				if tc.opens == 2 {
+					next := <-incoming
+					require.Equal(t, first.ExtraData(), next.ExtraData())
+					if tc.want == "" {
+						ch, reqs, err := next.Accept()
+						require.NoError(t, err)
+						t.Cleanup(func() { _ = ch.Close() })
+						go ssh.DiscardRequests(reqs)
+						_, err = ch.Write([]byte("x"))
+						require.NoError(t, err)
+						var b [1]byte
+						_, err = io.ReadFull(guest, b[:])
+						require.NoError(t, err)
+						require.Equal(t, byte('x'), b[0])
+						require.Empty(t, logs.atLeast(slog.LevelWarn))
+						return
+					}
+					require.NoError(t, next.Reject(tc.reason, tc.msg))
+					synctest.Wait() // A second refusal ends the attempt.
+				}
+				require.Empty(t, incoming)
+				require.Equal(t, []string{tc.want}, logs.atLeast(slog.LevelWarn))
+			})
+		})
+	}
+}
+
 // The proxy refuses a guest's tunnel for a host whose connection is ending,
 // which is no fault of the relay's, so the sshd logs it as a warning. Any other
 // refusal is still one of its errors, even one given for the same reason.

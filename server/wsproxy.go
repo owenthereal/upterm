@@ -241,7 +241,7 @@ func (h *wsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	{
 		g.Add(func() error {
-			_, err := io.Copy(conn, wsconn)
+			_, err := io.Copy(conn, webSocketReader{wsconn})
 			return err
 		}, func(err error) {
 			o.Do(cl)
@@ -260,6 +260,19 @@ func (h *wsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.wsError(wsc, err, "error piping")
 	}
+}
+
+// A reset while reading the WebSocket ends the client's stream. Handle it
+// before io.Copy can wrap it in the node's ReadFrom error, so a reset from
+// the node itself still reaches wsError.
+type webSocketReader struct{ io.Reader }
+
+func (r webSocketReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err != nil && isConnectionReset(err) {
+		return n, io.EOF
+	}
+	return n, err
 }
 
 // sshProxyHandOff is the identifier that sends a guest of sessionID to this
