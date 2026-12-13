@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -196,6 +197,44 @@ func TestUsageConfigCredentialSources(t *testing.T) {
 		require.NotEmpty(t, r.Reason())
 		require.Nil(t, r.Start(nil))
 	})
+}
+
+// These canonical 32-byte inputs must reach the key-separation checks. The
+// malformed reuse fixtures above are rejected earlier by size validation.
+func TestUsageConfigKeyReuse(t *testing.T) {
+	const fullDSN = "https://key@example.invalid/1234"
+	for _, tc := range []struct{ name, hmac, otlp, dsn string }{
+		{"encoded OTLP text", usageTestHMAC(), usageTestHMAC(), ""},
+		{"decoded full diagnostic DSN", base64.StdEncoding.EncodeToString([]byte(fullDSN)), usageTestOTLP, fullDSN},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetUptermdEnv(t)
+			v := usageConfig(t)
+			decoded, err := base64.StdEncoding.Strict().DecodeString(tc.hmac)
+			require.NoError(t, err)
+			require.Len(t, decoded, 32, "reuse must not fail HMAC size validation first")
+			require.Equal(t, tc.hmac, base64.StdEncoding.EncodeToString(decoded))
+			if tc.dsn != "" {
+				require.Len(t, tc.dsn, 32)
+				require.Equal(t, tc.dsn, string(decoded))
+				parsed, err := url.Parse(tc.dsn)
+				require.NoError(t, err)
+				require.Equal(t, "key", parsed.User.Username())
+				require.NotEqual(t, string(decoded), parsed.User.Username(), "the public-key comparison must not explain full-DSN rejection")
+				require.NotEqual(t, tc.hmac, parsed.User.Username())
+			} else {
+				require.Equal(t, tc.hmac, tc.otlp)
+				require.NotEqual(t, string(decoded), tc.otlp, "only the encoded-text comparison can match")
+			}
+			t.Setenv("UPTERMD_USAGE_HMAC_KEY", tc.hmac)
+			t.Setenv("UPTERMD_USAGE_OTLP_KEY", tc.otlp)
+			r := resolveUsage(v, tc.dsn)
+			require.NotNil(t, r)
+			require.Equal(t, "key_reuse", r.Reason())
+			require.Nil(t, r.Identity)
+			require.Nil(t, r.Start(nil))
+		})
+	}
 }
 
 type usageBlockedSink struct {
