@@ -11,10 +11,10 @@ import (
 	"github.com/owenthereal/upterm/utils"
 )
 
-const (
-	errNoService    = cloudMessage("No Upterm Cloud service is set. Run upterm login --login-server URL.")
-	errEmptyService = cloudMessage("--login-server is empty. Give the service's HTTPS origin, or leave the flag out to use the remembered service.")
-)
+const errEmptyService = cloudMessage("--login-server is empty. Give the service's HTTPS origin, or leave the flag out to use the remembered service.")
+
+// defaultLoginServer is the service used when none is given, configured or remembered.
+const defaultLoginServer = "https://cloud.upterm.dev"
 
 const (
 	loginServerVariable     = "UPTERM_LOGIN_SERVER"
@@ -22,7 +22,8 @@ const (
 	errObsoleteVariable     = cloudMessage("UPTERM_CLOUD_URL has been renamed to UPTERM_LOGIN_SERVER. Update your environment and try again.")
 )
 
-// chosenService takes a supplied flag or setting before the current service.
+// chosenService takes a supplied flag or setting before the current service,
+// and defaultLoginServer when there is neither; choosing it saves nothing.
 // An explicitly empty value never falls through to a remembered login.
 // obsoleteServiceVariable, set to anything, is refused unless
 // loginServerVariable is set too: an explicit flag can't lift it, as a
@@ -51,7 +52,7 @@ func chosenService(given string, supplied bool) (string, *client.Client, error) 
 		return "", nil, err
 	}
 	if origin == "" {
-		return "", nil, errNoService
+		return cloudService(defaultLoginServer)
 	}
 	return cloudService(origin)
 }

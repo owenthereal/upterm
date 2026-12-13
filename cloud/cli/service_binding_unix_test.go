@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -91,6 +92,26 @@ func bindingProtected(t *testing.T, origins []string) func() {
 	}
 }
 
+// refusingProxy listens on loopback, records the host:port of each CONNECT it
+// is sent, and answers 502. Its address goes in HTTPS_PROXY.
+func refusingProxy(t *testing.T) (address string, targets func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Host)
+		mu.Unlock()
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), seen...)
+	}
+}
+
 func TestCloudServiceBindingAtTheCommandLine(t *testing.T) {
 	commands := []struct {
 		name   string
@@ -104,10 +125,11 @@ func TestCloudServiceBindingAtTheCommandLine(t *testing.T) {
 		{name: "list all", args: []string{"session", "list", "--all"}},
 	}
 	for _, command := range commands {
-		for _, mode := range []string{"empty environment", "empty environment null", "empty environment mapping", "explicit B", "explicit A", "explicit empty", "explicit empty equals", "config", "remembered", "obsolete variable", "obsolete variable, explicit flag", "obsolete variable, new variable", "obsolete key"} {
+		for _, mode := range []string{"empty environment", "empty environment null", "empty environment mapping", "explicit B", "explicit A", "explicit empty", "explicit empty equals", "config", "remembered", "obsolete variable", "obsolete variable, explicit flag", "obsolete variable, new variable", "obsolete key", "default", "default, not logged in"} {
 			t.Run(command.name+"/"+mode, func(t *testing.T) {
 				spies := []*bindingServiceSpy{newBindingServiceSpy(t), newBindingServiceSpy(t), newBindingServiceSpy(t)}
 				origins := []string{spies[0].server.URL, spies[1].server.URL, spies[2].server.URL}
+				byDefault := mode == "default" || mode == "default, not logged in"
 				config := serviceConfig(origins[0])
 				if mode == "empty environment null" {
 					config = serviceConfig("")
@@ -115,7 +137,7 @@ func TestCloudServiceBindingAtTheCommandLine(t *testing.T) {
 				if mode == "empty environment mapping" {
 					config = serviceConfig("{not: a scalar}")
 				}
-				if mode == "remembered" {
+				if mode == "remembered" || byDefault {
 					config = ""
 				}
 				if mode == "obsolete key" {
@@ -127,10 +149,17 @@ func TestCloudServiceBindingAtTheCommandLine(t *testing.T) {
 				for i, origin := range origins {
 					logins[i] = saveTestLogin(t, origin)
 				}
-				require.NoError(t, credential.New(utils.UptermStateDir()).SetCurrent(origins[2]))
-				check := bindingProtected(t, origins)
+				var defaultLogin credential.Login
+				if mode == "default" {
+					defaultLogin = saveTestLogin(t, defaultLoginServer)
+				}
+				if !byDefault {
+					require.NoError(t, credential.New(utils.UptermStateDir()).SetCurrent(origins[2]))
+				}
+				check := bindingProtected(t, append(append([]string(nil), origins...), defaultLoginServer))
 				defer check()
-				extra := []string{"UPTERMTEST_CA_FILE=" + bindingCA(t, spies)}
+				proxy, proxied := refusingProxy(t)
+				extra := []string{"UPTERMTEST_CA_FILE=" + bindingCA(t, spies), "HTTPS_PROXY=" + proxy}
 				if mode == "obsolete key" {
 					for _, flag := range [][]string{nil, {"--login-server", origins[1]}} {
 						args := append(append(append([]string(nil), command.args...), flag...), command.suffix...)
@@ -140,6 +169,7 @@ func TestCloudServiceBindingAtTheCommandLine(t *testing.T) {
 						assert.Empty(t, stdout, args)
 						assert.Contains(t, stderr, `unknown config key "extensions.cloud.cloud-url"`, args)
 						assert.Equal(t, []int64{0, 0, 0}, counts, args)
+						assert.Empty(t, proxied(), args)
 					}
 					return
 				}
@@ -182,16 +212,41 @@ func TestCloudServiceBindingAtTheCommandLine(t *testing.T) {
 				stdout, stderr, code := runBuilt(t, trustingBinary(t), extra, args...)
 				counts := []int64{spies[0].calls.Load(), spies[1].calls.Load(), spies[2].calls.Load()}
 				assert.Equal(t, 1, code, "stdout=%q stderr=%q calls=%v", stdout, stderr, counts)
-				if selected < 0 {
+				targets := proxied()
+				if mode == "default" || mode == "default, not logged in" && command.name == "login" {
+					assert.NotEmpty(t, targets)
+					for _, target := range targets {
+						assert.Equal(t, "cloud.upterm.dev:443", target)
+					}
+				} else {
+					assert.Empty(t, targets)
+				}
+				if mode == "default, not logged in" && command.name != "login" {
+					wantErr := map[string]string{
+						"logout":   "upterm: Not logged in to https://cloud.upterm.dev.\n",
+						"whoami":   "upterm: Not logged in. Run upterm login.\n",
+						"host":     "upterm: Not logged in to https://cloud.upterm.dev. Run upterm login first.\n(see " + utils.UptermLogFilePath() + ")\n",
+						"list all": "upterm: Not logged in, so the sessions on your other computers are not listed. Run upterm login.\n",
+					}[command.name]
+					assert.Empty(t, stdout)
+					assert.Equal(t, wantErr, stderr)
+					assert.Equal(t, []int64{0, 0, 0}, counts)
+					return
+				}
+				if selected < 0 && !byDefault {
 					assert.Contains(t, stderr, refusal, "calls=%v", counts)
 					assert.Empty(t, stdout)
 					assert.Equal(t, []int64{0, 0, 0}, counts)
 					return
 				}
 				wantCalls := []int64{0, 0, 0}
-				wantCalls[selected] = 1
-				if command.name == "host" {
-					wantCalls[selected] = 3
+				origin, login := defaultLoginServer, defaultLogin
+				if selected >= 0 {
+					wantCalls[selected] = 1
+					if command.name == "host" {
+						wantCalls[selected] = 3
+					}
+					origin, login = origins[selected], logins[selected]
 				}
 				assert.Equal(t, wantCalls, counts)
 				assert.NotContains(t, stderr, errEmptyService.Error())
@@ -201,7 +256,7 @@ func TestCloudServiceBindingAtTheCommandLine(t *testing.T) {
 				case "logout":
 					wantErr = "upterm: Upterm Cloud logout is unconfirmed. Your local credential was kept so you can retry.\n"
 				case "whoami":
-					wantOut = "owner at " + origins[selected] + " (expires " + logins[selected].CredentialExpiresAt.UTC().Format("2006-01-02") + ")\n"
+					wantOut = "owner at " + origin + " (expires " + login.CredentialExpiresAt.UTC().Format("2006-01-02") + ")\n"
 					wantErr = "upterm: Upterm Cloud could not confirm this login just now.\n"
 				case "host":
 					wantErr = "upterm: Upterm Cloud start outcome is unknown. No command was launched. Run the host command again; Upterm Cloud will check the address before starting.\n"

@@ -31,9 +31,6 @@ suspended, or for a usage or configuration error.`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, args []string) error {
 			origin, api, err := chosenService(loginServer.Value.String(), c.Flags().Changed(loginServerFlag))
-			if errors.Is(err, errNoService) {
-				return cloudMessage("Not logged in. Run upterm login --login-server URL.")
-			}
 			if err != nil {
 				return err
 			}

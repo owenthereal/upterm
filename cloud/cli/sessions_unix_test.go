@@ -366,7 +366,7 @@ func TestListAllWhenNotLoggedIn(t *testing.T) {
 			a := &sessionsAPI{page: func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected request") }}
 			srv := sessionsServer(t, a)
 			args := []string{"session", "list", "--all", "-o", "json"}
-			hint := "upterm login --login-server URL"
+			hint := "upterm login"
 			if service {
 				args = append(args, "--login-server", srv.URL)
 				hint = "upterm login --login-server " + srv.URL

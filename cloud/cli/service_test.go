@@ -45,7 +45,7 @@ func TestChosenServiceOrder(t *testing.T) {
 		name, given, env, config, current, want string
 		supplied, envSet                        bool
 	}{
-		{name: "none"},
+		{name: "none", want: defaultLoginServer},
 		{name: "current", current: serviceB, want: serviceB},
 		{name: "config over current", config: serviceConfig(serviceA), current: serviceB, want: serviceA},
 		{name: "environment over config", env: serviceC, envSet: true, config: serviceConfig(serviceA), current: serviceB, want: serviceC},
@@ -56,12 +56,6 @@ func TestChosenServiceOrder(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			serviceSettings(t, tc.env, tc.envSet, tc.config, tc.current)
 			origin, c, err := chosenService(tc.given, tc.supplied)
-			if tc.want == "" {
-				require.ErrorIs(t, err, errNoService)
-				require.Empty(t, origin)
-				require.Nil(t, c)
-				return
-			}
 			require.NoError(t, err)
 			require.Equal(t, tc.want, origin)
 			require.NotNil(t, c)
@@ -101,6 +95,38 @@ func TestAnEmptyServiceIsNotAFallback(t *testing.T) {
 			require.Nil(t, c)
 		})
 	}
+}
+
+func TestTheDefaultNeverReplacesAnError(t *testing.T) {
+	t.Run("unreadable current", func(t *testing.T) {
+		serviceSettings(t, "", false, "", serviceB)
+		require.NoError(t, os.WriteFile(filepath.Join(utils.UptermStateDir(), "cloud", "current"), []byte("not an origin"), 0o600))
+		origin, c, err := chosenService("", false)
+		require.ErrorIs(t, err, credential.ErrInvalidCurrent)
+		require.Empty(t, origin)
+		require.Nil(t, c)
+	})
+	t.Run("empty flag", func(t *testing.T) {
+		serviceSettings(t, "", false, "", "")
+		origin, c, err := chosenService("", true)
+		require.ErrorIs(t, err, errEmptyService)
+		require.Empty(t, origin)
+		require.Nil(t, c)
+	})
+	t.Run("empty environment", func(t *testing.T) {
+		serviceSettings(t, "", true, "", "")
+		origin, c, err := chosenService("", false)
+		require.ErrorIs(t, err, errEmptyService)
+		require.Empty(t, origin)
+		require.Nil(t, c)
+	})
+	t.Run("not an HTTPS origin", func(t *testing.T) {
+		serviceSettings(t, "", false, "", "")
+		origin, c, err := chosenService("http://cloud.example", true)
+		require.Error(t, err)
+		require.Empty(t, origin)
+		require.Nil(t, c)
+	})
 }
 
 func TestTheObsoleteVariableIsRefused(t *testing.T) {

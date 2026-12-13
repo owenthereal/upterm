@@ -212,11 +212,10 @@ func TestLoginNeedsAnHTTPSCloudURL(t *testing.T) {
 		t.Error("a request was sent")
 		return nil, errors.New("refused")
 	}))
+	_, stderr, code := runCLI(t, "logout")
+	require.Equal(t, 1, code)
+	require.Equal(t, "upterm: Not logged in to https://cloud.upterm.dev.\n", stderr)
 	for _, cmd := range []string{"login", "logout"} {
-		_, stderr, code := runCLI(t, cmd)
-		require.Equal(t, 1, code, cmd)
-		require.Equal(t, "upterm: No Upterm Cloud service is set. Run upterm login --login-server URL.\n", stderr, cmd)
-
 		for _, bad := range []string{"http://cloud.example", "https://user:secret@cloud.example", "https://cloud.example/v1?token=secret"} {
 			_, stderr, code = runCLI(t, cmd, "--login-server", bad)
 			require.Equal(t, 1, code, bad)

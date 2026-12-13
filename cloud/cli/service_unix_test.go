@@ -136,7 +136,7 @@ func TestLogoutForgetsTheCurrentService(t *testing.T) {
 				stdout, stderr, code = b.upterm(t, "host", "--as", "work", "--accept", "--", "true")
 				require.Equal(t, 1, code)
 				require.Empty(t, stdout)
-				require.Equal(t, "upterm: No Upterm Cloud service is set. Run upterm login --login-server URL.\n", stderr)
+				require.Equal(t, "upterm: Not logged in to https://cloud.upterm.dev. Run upterm login first.\n(see "+utils.UptermLogFilePath()+")\n", stderr)
 				return
 			}
 			require.Equal(t, b.origin, current)
@@ -145,6 +145,40 @@ func TestLogoutForgetsTheCurrentService(t *testing.T) {
 			b.awaitExit(t)
 		})
 	}
+}
+
+func TestLoggingOutOfAnotherServiceReturnsToTheDefaultAccount(t *testing.T) {
+	f, api := rememberingService(t)
+	isolateCloud(t, "")
+	saved := saveTestLogin(t, defaultLoginServer)
+	_, stderr, code := f.upterm(t, "login", "--no-browser", "--login-server", f.origin)
+	require.Equal(t, 0, code, stderr)
+	store := credential.New(utils.UptermStateDir())
+	current, err := store.Current()
+	require.NoError(t, err)
+	require.Equal(t, f.origin, current)
+	stdout, stderr, code := f.upterm(t, "logout")
+	require.Equal(t, 0, code, stderr)
+	require.Equal(t, "Logged out of "+f.origin+".\n", stdout)
+	require.Equal(t, 1, api.count("/v1/logout"))
+	current, err = store.Current()
+	require.NoError(t, err)
+	require.Empty(t, current)
+	requests := len(api.seen())
+	starts, _ := f.sent()
+	proxy, proxied := refusingProxy(t)
+	stdout, stderr, code = runBuilt(t, trustingBinary(t), []string{"UPTERMTEST_CA_FILE=" + f.caFile, "HTTPS_PROXY=" + proxy}, "whoami")
+	require.Equal(t, 1, code)
+	require.Equal(t, "owner at https://cloud.upterm.dev (expires "+saved.CredentialExpiresAt.UTC().Format("2006-01-02")+")\n", stdout)
+	require.Equal(t, "upterm: Upterm Cloud could not confirm this login just now.\n", stderr)
+	targets := proxied()
+	require.NotEmpty(t, targets)
+	for _, target := range targets {
+		require.Equal(t, "cloud.upterm.dev:443", target)
+	}
+	require.Len(t, api.seen(), requests)
+	startsAfter, _ := f.sent()
+	require.Equal(t, starts, startsAfter)
 }
 
 func TestARememberedServiceWithNoLoginSaysSo(t *testing.T) {

@@ -190,7 +190,7 @@ func TestCloudModeNeedsItsService(t *testing.T) {
 		args   []string
 		stderr string
 	}{
-		{"no --login-server", []string{"--as", "work"}, "upterm: No Upterm Cloud service is set. Run upterm login --login-server URL.\n"},
+		{"not logged in", []string{"--as", "work"}, "upterm: Not logged in to https://cloud.upterm.dev. Run upterm login first.\n(see LOG)\n"},
 		{"an invalid name", []string{"--as", "no/such", "--login-server", testCloudURL}, "upterm: invalid --as: give a name of up to 63 letters, digits, \".\", \"_\" or \"-\", starting with a letter or digit and not ending in \".\", such as --as work. Your username is added for you; leave it out.\n"},
 		{"a plain HTTP service", []string{"--as", "work", "--login-server", "http://cloud.test"}, "upterm: --login-server: the Upterm Cloud service must be an HTTPS origin without credentials, path, query or fragment\n"},
 	} {
@@ -198,7 +198,7 @@ func TestCloudModeNeedsItsService(t *testing.T) {
 			isolateCloud(t, "")
 			_, stderr, code := runBuilt(t, uptermBinary(t), nil, append(append([]string{"host", "--accept"}, tc.args...), "--", "true")...)
 			require.Equal(t, 1, code)
-			require.Equal(t, tc.stderr, stderr)
+			require.Equal(t, strings.ReplaceAll(tc.stderr, "LOG", utils.UptermLogFilePath()), stderr)
 		})
 	}
 }

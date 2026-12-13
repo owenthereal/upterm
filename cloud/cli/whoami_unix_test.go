@@ -246,7 +246,7 @@ func TestWhoamiOutcomes(t *testing.T) {
 			wantErr := ""
 			switch tc.message {
 			case "no service":
-				wantErr = "upterm: Not logged in. Run upterm login --login-server URL.\n"
+				wantErr = "upterm: Not logged in. Run upterm login.\n"
 			case "not logged in":
 				wantErr = "upterm: Not logged in. Run upterm login --login-server " + srv.URL + ".\n"
 			case "not logged in bare":
