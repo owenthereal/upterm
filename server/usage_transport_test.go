@@ -20,6 +20,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
+	"google.golang.org/protobuf/proto"
 )
 
 func usageValue(t *testing.T, reg *prometheus.Registry, name string, labels map[string]string) float64 {
@@ -571,4 +572,171 @@ func TestUsageTransportFurthestStage(t *testing.T) {
 	awaitUsageEnds(t, reg, 1)
 	require.Equal(t, []string{"upstream/refused"}, usageEndings(t, reg))
 	require.Zero(t, usageValue(t, reg, "auth_seconds", nil))
+}
+
+func TestUsageTransportGateTimerCause(t *testing.T) {
+	for _, delegated := range []bool{false, true} {
+		t.Run(map[bool]string{false: "mode_exchange", true: "delegated_assertion_reset"}[delegated], func(t *testing.T) {
+			p, reg := newTestMetrics(t)
+			options := func(pxy *sshProxy) {
+				pxy.instruments = newSSHRoutingInstruments(pxy.MetricsProvider)
+				pxy.instruments.usage = newUsageMetrics(p)
+				pxy.HandshakeTimeout = 0 // The default stage is 30 seconds, beyond either five-second gate timer.
+			}
+			var f *hopGateFixture
+			if delegated {
+				f = delegatedGateHome(t, options)
+			} else {
+				f = newHopGateFixture(t, options)
+			}
+			u, err := f.connect(t, f.auth, f.authority)
+			require.NoError(t, err)
+			defer u.Close()
+			var resetAt time.Time
+			if delegated {
+				// A later mode reply moves the assertion deadline beyond the original timer.
+				time.Sleep(750 * time.Millisecond)
+				resetAt = time.Now()
+				_, err = negotiateHome(t.Context(), u, freshModeRequest(f.route))
+				require.NoError(t, err)
+			}
+			ended := make(chan error, 1)
+			go func() { ended <- u.conn.Wait() }()
+			select {
+			case <-ended:
+			case <-time.After(7 * time.Second):
+				t.Fatal("the gate timer did not close the peer before the stage context")
+			}
+			if delegated {
+				require.GreaterOrEqual(t, time.Since(resetAt), 5*time.Second, "the assertion did not receive its reset timer budget")
+			}
+			awaitUsageEnds(t, reg, 1)
+			require.Equal(t, []string{"admission/timeout"}, usageEndings(t, reg))
+			require.Zero(t, f.dialer.calls.Load())
+			require.Zero(t, usageValue(t, reg, "connections_active", nil))
+		})
+	}
+}
+
+func TestUsageTransportAuthorityAdmissionCause(t *testing.T) {
+	for _, shutdown := range []bool{false, true} {
+		t.Run(map[bool]string{false: "deadline", true: "shutdown"}[shutdown], func(t *testing.T) {
+			p, reg := newTestMetrics(t)
+			authority := &fakeAuthority{}
+			pending := make(chan context.Context, 1)
+			authority.admitWith(func(ctx context.Context, _ *Guest, _ GuestRequest) (Admission, error) {
+				pending <- ctx
+				<-ctx.Done()
+				return Admission{}, ctx.Err()
+			})
+			ts := newDelegatedTestServer(t, authority, func(s *Server) { s.MetricsProvider = p; s.HandshakeTimeout = 2 * time.Second })
+			key := newProven(t).key
+			dialed := make(chan error, 1)
+			go func() {
+				c, err := ssh.Dial("tcp", ts.addr, &ssh.ClientConfig{User: claimPrefix + "work", Auth: []ssh.AuthMethod{ssh.PublicKeys(key)}, HostKeyCallback: ssh.InsecureIgnoreHostKey()})
+				if c != nil {
+					_ = c.Close()
+				}
+				dialed <- err
+			}()
+			var admissionCtx context.Context
+			select {
+			case admissionCtx = <-pending:
+			case <-time.After(3 * time.Second):
+				t.Fatal("Admit was not reached")
+			}
+			if shutdown {
+				require.NoError(t, ts.Shutdown())
+			}
+			select {
+			case err := <-dialed:
+				require.Error(t, err)
+			case <-time.After(3 * time.Second):
+				t.Fatal("the pending admission did not end")
+			}
+			reason := "timeout"
+			if shutdown {
+				reason = "shutdown"
+				require.ErrorIs(t, admissionCtx.Err(), context.Canceled)
+			} else {
+				require.ErrorIs(t, admissionCtx.Err(), context.DeadlineExceeded)
+			}
+			awaitUsageEnds(t, reg, 1)
+			require.Equal(t, []string{"admission/" + reason}, usageEndings(t, reg))
+			require.Zero(t, usageValue(t, reg, "auth_seconds", nil))
+			require.Zero(t, usageValue(t, reg, "connections_active", nil))
+		})
+	}
+}
+
+func TestUsageTransportComposedKeyRefusal(t *testing.T) {
+	for _, relayCert := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unclaimed_user", true: "relay_certificate_as_guest"}[relayCert], func(t *testing.T) {
+			p, reg := newTestMetrics(t)
+			authority := &fakeAuthority{}
+			ts := newDelegatedTestServer(t, authority, func(s *Server) { s.MetricsProvider = p })
+			user := "unknown-user"
+			key := newProven(t).key
+			if relayCert {
+				user = claimPrefix + "work"
+				var err error
+				key, err = testCertSigner(user, ts.signer)
+				require.NoError(t, err)
+			}
+			_, banners, err := dialDelegatedGuestAs(t, ts.addr, user, openSSHVersion, key)
+			require.Error(t, err)
+			require.Empty(t, *banners)
+			awaitUsageEnds(t, reg, 1)
+			require.Equal(t, []string{"handshake/refused"}, usageEndings(t, reg))
+			require.Zero(t, usageValue(t, reg, "auth_seconds", nil))
+			admissions, _ := authority.guests()
+			require.Empty(t, admissions, "a pre-signature refusal reached authority admission")
+		})
+	}
+}
+
+func TestUsageTransportForwardGateRefusal(t *testing.T) {
+	for _, replay := range []bool{true, false} {
+		t.Run(map[bool]string{true: "replayed_assertion", false: "held_below_assertion"}[replay], func(t *testing.T) {
+			p, reg := newTestMetrics(t)
+			f := delegatedGateHome(t, func(pxy *sshProxy) {
+				pxy.instruments = newSSHRoutingInstruments(pxy.MetricsProvider)
+				pxy.instruments.usage = newUsageMetrics(p)
+			})
+			u, err := f.connect(t, f.auth, f.authority)
+			require.NoError(t, err)
+			defer u.Close()
+			h, err := negotiateHome(t.Context(), u, freshModeRequest(f.route))
+			require.NoError(t, err)
+			admission := f.admissionOf(h)
+			admission.Sequence = 5
+			require.NoError(t, assertHomeAdmission(t.Context(), h, admission))
+			awaitHost(t, f.peers)
+			ch, requests, err := u.conn.OpenChannel("session", nil)
+			require.NoError(t, err)
+			defer ch.Close()
+			go ssh.DiscardRequests(requests)
+			_, err = ch.Write([]byte("forwarded"))
+			require.NoError(t, err)
+			b := make([]byte, 9)
+			_, err = io.ReadFull(ch, b)
+			require.NoError(t, err)
+			require.Equal(t, "forwarded", string(b))
+			name := upterm.GateAdmitRequestType
+			body, err := proto.Marshal(admission)
+			require.NoError(t, err)
+			if !replay {
+				name = upterm.GateHeldRequestType
+				body, err = proto.Marshal(&GateHeldRequest{Protocol: 1, ModeNonce: h.(*remoteHome).nonce, Registration: gateRegistration(h.Ref()), Sequence: 4})
+				require.NoError(t, err)
+			}
+			ok, _, _ := u.conn.SendRequest(name, true, body)
+			require.False(t, ok)
+			awaitUsageEnds(t, reg, 1)
+			require.Equal(t, []string{"forward/refused"}, usageEndings(t, reg))
+			require.EqualValues(t, 1, f.dialer.calls.Load())
+			require.Equal(t, float64(1), usageValue(t, reg, "auth_seconds", nil))
+			require.Zero(t, usageValue(t, reg, "connections_active", nil))
+		})
+	}
 }

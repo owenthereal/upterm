@@ -310,6 +310,7 @@ func (p *SSHRouting) stockConnection(ctx context.Context, accepted net.Conn, ins
 			// user, which may ask the authority whether it claims it.
 			if !hop && p.Auth.composedGuest(meta) {
 				if _, _, err := p.Auth.guestKey(meta, key); err != nil {
+					leg.outcome("handshake", "refused")
 					return nil, err
 				}
 				return &ssh.Permissions{}, nil

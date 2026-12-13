@@ -138,8 +138,15 @@ func (l *usageLeg) admissionFailed(ctx context.Context, err error) {
 		return
 	}
 	l.mu.Lock()
-	stage := l.currentStage
+	stage, reason := l.currentStage, l.reason
 	l.mu.Unlock()
+	if ctx.Err() != nil {
+		l.outcome(stage, "shutdown")
+		return
+	}
+	if reason == "timeout" || reason == "error" {
+		return
+	}
 	if stage == "upstream" && !errors.Is(err, errGuestRefused) && !errors.Is(err, errGateRefused) && !errors.Is(err, errGuestClosed) {
 		l.upstreamFailed(ctx, err)
 		return
@@ -157,7 +164,7 @@ func (l *usageLeg) endSSH(ctx context.Context, err error) {
 	stage, reason := l.currentStage, l.reason
 	var timeout net.Error
 	switch {
-	case reason == "header" || reason == "refused" || reason == "upstream" || reason == "shutdown":
+	case reason == "header" || reason == "refused" || reason == "upstream" || reason == "shutdown" || reason == "error":
 	case ctx.Err() != nil:
 		reason = "shutdown"
 	case reason == "timeout":

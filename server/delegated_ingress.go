@@ -274,6 +274,20 @@ func (p *SSHRouting) admitGuest(g *guestConn, meta ssh.ConnMetadata, offered ssh
 	// it is.
 	admission, err := a.authority.Admit(ctx, guest, GuestRequest{User: meta.User(), Home: home})
 	if err != nil || ctx.Err() != nil || g.ctx.Err() != nil {
+		// Preserve the observed context cause before the outward refusal
+		// collapses it. The callback's parent context distinguishes a relay
+		// shutdown from cancellation of just this guest.
+		contextErr := ctx.Err()
+		if contextErr == nil {
+			contextErr = g.ctx.Err()
+		}
+		if contextErr != nil {
+			reason := "error"
+			if errors.Is(contextErr, context.DeadlineExceeded) {
+				reason = "timeout"
+			}
+			usageLegFrom(g.ctx).outcome("admission", reason)
+		}
 		return errGuestRefused
 	}
 	switch admission.Verdict {

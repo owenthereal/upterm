@@ -591,7 +591,10 @@ func (p *SSHRouting) serveHopGate(ctx context.Context, peer sshPeer, auth *AuthR
 	defer stopPreCtx()
 	// Timers close the transport independently of the request loop: Reply
 	// and channel rejection can themselves block on an unresponsive peer.
-	timer := time.AfterFunc(min(stage, gateTimeout), func() { _ = peer.conn.Close() })
+	timer := time.AfterFunc(min(stage, gateTimeout), func() {
+		leg.outcome("admission", "timeout")
+		_ = peer.conn.Close()
+	})
 	defer timer.Stop()
 	stopPre := context.AfterFunc(preCtx, func() { _ = peer.conn.Close() })
 	defer stopPre()
@@ -695,6 +698,9 @@ func (p *SSHRouting) serveHopGate(ctx context.Context, peer sshPeer, auth *AuthR
 				}
 				if gateName(r.Type) {
 					ok, b, err := g.request(r)
+					if err != nil {
+						leg.outcome("admission", "refused")
+					}
 					_ = r.Reply(ok, b)
 					if err != nil {
 						cancel()
