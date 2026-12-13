@@ -81,6 +81,13 @@ func refusedForHostLeaving(err error) bool {
 	return rejection.Message == sshPeerDisconnected || rejection.Message == sshOpenUnanswered || rejection.Message == io.EOF.Error()
 }
 
+// missingForward is the exact refusal x/crypto sends when the host has
+// no listener for this socket, during setup or after cancellation.
+func missingForward(err error) bool {
+	var rejection *gossh.OpenChannelError
+	return errors.As(err, &rejection) && rejection.Reason == gossh.Prohibited && rejection.Message == "no forward for address"
+}
+
 func newStreamlocalForwardHandler(
 	work *sshSessionWork,
 	sessionManager *SessionManager,
@@ -116,7 +123,7 @@ type forward struct {
 	ln  net.Listener
 }
 
-func (h *streamlocalForwardHandler) listen(ctx ssh.Context, ln net.Listener, sessionID string, logger *slog.Logger) error {
+func (h *streamlocalForwardHandler) listen(ctx ssh.Context, ln net.Listener, reg *Registration, logger *slog.Logger) error {
 	conn := ctx.Value(ssh.ContextKeyConn).(*gossh.ServerConn)
 
 	for {
@@ -125,11 +132,11 @@ func (h *streamlocalForwardHandler) listen(ctx ssh.Context, ln net.Listener, ses
 			return err
 		}
 
-		go h.handleConnection(ctx, conn, c, sessionID, logger)
+		go h.handleConnection(ctx, conn, c, reg, logger)
 	}
 }
 
-func (h *streamlocalForwardHandler) handleConnection(ctx ssh.Context, conn *gossh.ServerConn, localConn net.Conn, sessionID string, logger *slog.Logger) {
+func (h *streamlocalForwardHandler) handleConnection(ctx ssh.Context, conn *gossh.ServerConn, localConn net.Conn, reg *Registration, logger *slog.Logger) {
 	defer func() {
 		if err := localConn.Close(); err != nil {
 			logger.Debug("error closing local connection", "error", err)
@@ -137,16 +144,24 @@ func (h *streamlocalForwardHandler) handleConnection(ctx ssh.Context, conn *goss
 	}()
 
 	payload := gossh.Marshal(&forwardedStreamlocalPayload{
-		SocketPath: sessionID,
+		SocketPath: reg.ID(),
 	})
 
 	ch, reqs, err := conn.OpenChannel(forwardedStreamlocalChannelType, payload)
+	// ListenUnix installs the forward on the host only after it receives
+	// our reply. A guest can reach the listener before then. Give that
+	// guest one more open on the same connection, only while the original
+	// registration is live. No guest data has crossed yet.
+	if missingForward(err) && h.sessions.active(reg) {
+		ch, reqs, err = conn.OpenChannel(forwardedStreamlocalChannelType, payload)
+	}
 	if err != nil {
-		// A guest that arrives as its host leaves is turned away: there is no
-		// host to take its tunnel. Its connection fails as it must, but nothing
-		// is wrong with the relay, so it is a warning.
+		// The proxy can refuse the open when the host leaves. If the sshd
+		// itself closes a silent or superseded host's connection, the open
+		// ends directly with EOF (sshOpenUnanswered on older x/crypto).
 		level := slog.LevelError
-		if refusedForHostLeaving(err) {
+		if refusedForHostLeaving(err) || errors.Is(err, io.EOF) || err.Error() == sshOpenUnanswered ||
+			(missingForward(err) && !h.sessions.active(reg)) {
 			level = slog.LevelWarn
 		}
 		logger.Log(ctx, level, "error opening channel", "error", err)
@@ -280,7 +295,7 @@ func (h *streamlocalForwardHandler) handle(work *sshWorkRef, ctx ssh.Context, sr
 		}
 		{
 			g.Add(func() error {
-				return h.listen(ctx, ln, sessionID, logger)
+				return h.listen(ctx, ln, reg, logger)
 			}, func(err error) {
 				h.closeListener(reg)
 			})
