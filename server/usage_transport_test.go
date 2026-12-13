@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -736,6 +737,105 @@ func TestUsageTransportForwardGateRefusal(t *testing.T) {
 			require.Equal(t, []string{"forward/refused"}, usageEndings(t, reg))
 			require.EqualValues(t, 1, f.dialer.calls.Load())
 			require.Equal(t, float64(1), usageValue(t, reg, "auth_seconds", nil))
+			require.Zero(t, usageValue(t, reg, "connections_active", nil))
+		})
+	}
+}
+
+// Observe the real upstream read error without replacing any I/O behavior.
+type usageReadErrorConn struct {
+	net.Conn
+	errors chan<- error
+}
+
+func (c usageReadErrorConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if err != nil {
+		select {
+		case c.errors <- err:
+		default:
+		}
+	}
+	return n, err
+}
+
+type usageBeforeSigner struct {
+	ssh.Signer
+	before func() error
+}
+
+func (s usageBeforeSigner) Sign(r io.Reader, data []byte) (*ssh.Signature, error) {
+	if err := s.before(); err != nil {
+		return nil, err
+	}
+	return s.Signer.Sign(r, data)
+}
+
+func TestUsageTransportRepeatedAdmissionCause(t *testing.T) {
+	for _, refused := range []bool{true, false} {
+		t.Run(map[bool]string{true: "later_key_refused", false: "later_upstream_failure"}[refused], func(t *testing.T) {
+			const route = "abcdefghijklmnopqrst"
+			first, second := certTestSigner(t), certTestSigner(t)
+			stalled := stallingListener(t)
+			gone := listenLoopback(t)
+			unavailable := gone.Addr().String()
+			require.NoError(t, gone.Close())
+			readErrors := make(chan error, 1)
+			var dialer *routeDialer
+			dialer = &routeDialer{routes: map[string]func(context.Context) (net.Conn, error){"remote:2222": func(ctx context.Context) (net.Conn, error) {
+				if dialer.calls.Load() == 1 {
+					c, err := (&net.Dialer{}).DialContext(ctx, "tcp", stalled)
+					if err != nil {
+						return nil, err
+					}
+					return usageReadErrorConn{Conn: c, errors: readErrors}, nil
+				}
+				return (&net.Dialer{}).DialContext(ctx, "tcp", unavailable)
+			}}}
+			var local *Session
+			proxy, addr, reg, _ := stockTestProxy(t, 4*time.Second, dialer, func(p *sshProxy) {
+				p.listener = listenerPublic
+				p.authority = &fakeAuthority{}
+				p.NodeID = "ingress-machine"
+				p.SessionManager = newSessionManagerWithStore(newMemorySessionStore(p.Logger), routing.NewEncodeDecoder(routing.ModeConsul))
+				local = &Session{ID: route, NodeAddr: p.NodeAddr, Generation: 2, HostPublicKeys: []ssh.PublicKey{p.HostSigners[0].PublicKey()}, ClientAuthorizedKeys: []ssh.PublicKey{first.PublicKey()}, AuthorityHint: AuthorityLocal}
+				registry := &gateFixtureRegistry{session: local}
+				registry.current.Store(newLocalHome(RegistrationRef{Authority: AuthorityLocal, SessionID: route, RoutingID: route, Generation: 2, RunPublicKeys: [][]byte{p.HostSigners[0].PublicKey().Marshal()}, RegistrationID: []byte("local-host"), HomeNode: p.NodeAddr}))
+				p.authorities = registry
+				_, err := p.SessionManager.CreateSession(&Session{ID: route, NodeAddr: "remote:2222", Generation: 1, HostPublicKeys: local.HostPublicKeys, AuthorityHint: AuthorityLocal})
+				require.NoError(t, err)
+			})
+			// Move the route only after the first key's refusal reached the client.
+			// The second key really signs; its server-side admission sees the new home.
+			secondSigner := usageBeforeSigner{Signer: second, before: func() error {
+				if refused {
+					_, err := proxy.SessionManager.CreateSession(local)
+					return err
+				}
+				return nil
+			}}
+			var signatures atomic.Int32
+			_, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{User: route, Auth: []ssh.AuthMethod{ssh.PublicKeys(countingSigner{Signer: first, signed: &signatures}, countingSigner{Signer: secondSigner, signed: &signatures})}, HostKeyCallback: ssh.InsecureIgnoreHostKey()})
+			require.Error(t, err)
+			select {
+			case readErr := <-readErrors:
+				var timeout net.Error
+				require.ErrorAs(t, readErr, &timeout)
+				require.True(t, timeout.Timeout(), "the first upstream attempt must actually time out")
+			case <-time.After(time.Second):
+				t.Fatal("the first upstream timeout was not observed")
+			}
+			require.EqualValues(t, 2, signatures.Load(), "both keys must sign on the same live downstream handshake")
+			awaitUsageEnds(t, reg, 1)
+			reason := "upstream"
+			dials := 2
+			if refused {
+				reason = "refused"
+				dials = 1
+			}
+			require.EqualValues(t, dials, dialer.calls.Load())
+			require.Equal(t, []string{"upstream/" + reason}, usageEndings(t, reg))
+			require.Zero(t, usageValue(t, reg, "auth_seconds", nil))
 			require.Zero(t, usageValue(t, reg, "connections_active", nil))
 		})
 	}

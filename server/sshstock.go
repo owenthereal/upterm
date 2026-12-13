@@ -341,7 +341,9 @@ func (p *SSHRouting) stockConnection(ctx context.Context, accepted net.Conn, ins
 			// Refused without a banner: a guest the authority did not admit
 			// learns only that its key was refused.
 			if !hop && p.Auth.composedGuest(meta) {
-				leg.stage("admission")
+				// A new signed attempt supersedes the prior cause, while retaining
+				// the furthest stage reached on this connection.
+				leg.outcome("admission", "")
 				if err := p.admitGuest(guest, meta, key, stageDeadline, stage); err != nil {
 					leg.admissionFailed(ctx, err)
 					return nil, err
