@@ -22,6 +22,8 @@ type usageMetrics struct {
 	guestSeconds         metrics.Histogram
 	registrationSeconds  metrics.Histogram
 	firstGuestSeconds    metrics.Histogram
+	payloadBytes         metrics.Counter
+	channels             metrics.Counter
 	lateBytes            metrics.Counter
 	unresolvedGuests     metrics.Counter
 	unresolvedBytes      metrics.Counter
@@ -48,5 +50,7 @@ func newUsageMetrics(p provider.Provider) *usageMetrics {
 		unresolvedGuests:     newLabeledCounter(p, "usage_unresolved_guests_total"),
 		unresolvedBytes:      newLabeledCounter(p, "usage_unresolved_bytes_total"),
 		lateBytes:            newLabeledCounter(p, "usage_late_bytes_total"),
+		payloadBytes:         newLabeledCounter(p, "usage_payload_bytes_total", "direction", "category", "ingress"),
+		channels:             newLabeledCounter(p, "usage_channels_total", "type"),
 	}
 }

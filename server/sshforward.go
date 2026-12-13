@@ -141,6 +141,13 @@ const errNotPermitted = "not permitted on this connection"
 // forwardSSHWithin is forwardSSH holding the downstream to policy, which may
 // be nil for none.
 func forwardSSHWithin(ctx context.Context, downstream, upstream sshPeer, scope sshAbortScope, aborts metrics.Counter, rewrite rejectionRewrite, policy forwardPolicy) error {
+	return forwardSSHMeasured(ctx, downstream, upstream, scope, aborts, rewrite, policy, nil)
+}
+
+// forwardSSHMeasured finishes guest accounting only after every forwarding
+// worker, including ordinary and extended-data writers, has settled.
+func forwardSSHMeasured(ctx context.Context, downstream, upstream sshPeer, scope sshAbortScope, aborts metrics.Counter, rewrite rejectionRewrite, policy forwardPolicy, guest *guestUsage) error {
+	defer func() { guest.exit(time.Now()) }()
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	draining := make(chan struct{})
@@ -151,6 +158,7 @@ func forwardSSHWithin(ctx context.Context, downstream, upstream sshPeer, scope s
 		draining:     draining,
 		aborts:       aborts,
 		drainTimeout: sshForwardChannelDrainTimeout,
+		guest:        guest,
 		abortGrace:   sshForwardChannelAbortGrace,
 	}
 	var workers sync.WaitGroup
@@ -169,6 +177,7 @@ func forwardSSHWithin(ctx context.Context, downstream, upstream sshPeer, scope s
 		// The rejections the downstream is sent are those of its own opens. The
 		// downstream's rejections of the upstream's opens pass on as they are.
 		opens := forwarder
+		opens.direction = usageDirection(i)
 		global := forwarder
 		global.inFlight = &inFlight[i]
 		if i == 0 {
@@ -258,6 +267,10 @@ func forwardSSHWithin(ctx context.Context, downstream, upstream sshPeer, scope s
 }
 
 type sshForwarder struct {
+	guest        *guestUsage
+	channelUsage *channelUsage
+	direction    usageDirection
+
 	ctx    context.Context
 	cancel context.CancelCauseFunc
 	scope  sshAbortScope
@@ -453,6 +466,9 @@ func (f sshForwarder) channel(destination ssh.Conn, incoming ssh.NewChannel, acc
 	// Only the source's own requests are held to its policy; what the
 	// destination sends back on the channel, its exit status say, is not.
 	toSource, toDestination := f, f
+	measured := newChannelUsage(f.guest, incoming.ChannelType(), f.direction == usageGuestToHost)
+	toSource.channelUsage, toDestination.channelUsage = measured, measured
+	toSource.direction = usageDirection(1 - f.direction)
 	toSource.mayRequest, toDestination.mayRequest = nil, nil
 	if f.policy != nil {
 		channelType := incoming.ChannelType()
@@ -530,7 +546,7 @@ func (f sshForwarder) channelDirection(destination, source *sshForwardChannel, r
 	})
 
 	var streams sync.WaitGroup
-	streams.Go(func() { copySSHChannel(destination, source) })
+	streams.Go(func() { copySSHChannel(destination, source, f.channelUsage, f.direction) })
 	f.requests(sshChannelRequestSender{destination}, requests, armWatchdog,
 		func() { _ = destination.Close() }, sshRequestAbortGrace, &source.replies)
 	streams.Wait()
@@ -642,10 +658,10 @@ func (f sshForwarder) settledWithin(finished <-chan struct{}, timeout time.Durat
 // EOF covers both ordinary and extended data; sending it before stderr drains
 // would make subsequent stderr writes fail. CloseWrite preserves the other
 // direction, including output produced after the caller finishes writing stdin.
-func copySSHChannel(destination, source ssh.Channel) {
+func copySSHChannel(destination, source ssh.Channel, channel *channelUsage, direction usageDirection) {
 	var streams sync.WaitGroup
-	streams.Go(func() { _, _ = io.Copy(destination, source) })
-	_, _ = io.Copy(destination.Stderr(), source.Stderr())
+	streams.Go(func() { _, _ = io.Copy(channel.writer(destination, direction), source) })
+	_, _ = io.Copy(channel.writer(destination.Stderr(), direction), source.Stderr())
 	streams.Wait()
 	_ = destination.CloseWrite()
 }
@@ -737,6 +753,9 @@ func (f sshForwarder) requests(destination sshRequestSender, incoming <-chan *ss
 			}
 			if err != nil {
 				ok, payload = false, nil
+			}
+			if f.direction == usageGuestToHost {
+				f.channelUsage.acceptedRequest(request, job.awaitReply, ok)
 			}
 			// Clear the pending-reply state before replying to the source: once
 			// it receives success, it may immediately send exit-status and CLOSE.

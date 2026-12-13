@@ -307,7 +307,11 @@ func (p *SSHRouting) serveDelegatedGuest(ctx context.Context, g *guestConn, peer
 			}
 			inst.authenticatedClient.Add(1)
 			leg.stage("forward")
-			return forwardSSHWithin(g.ctx, peer, upstream.sshPeer, abortConnection, inst.stalledChannelAborts, nil, newGuestCapabilities(g.admission.Target.Capabilities))
+			var measured *guestUsage
+			if home, ok := g.home.(*localHome); ok {
+				measured = upstream.takeUsage(home, g.guest.Origin.Ingress, time.Now())
+			}
+			return forwardSSHMeasured(g.ctx, peer, upstream.sshPeer, abortConnection, inst.stalledChannelAborts, nil, newGuestCapabilities(g.admission.Target.Capabilities), measured)
 		}
 		leg.outcome("upstream", "upstream")
 		p.logger().Info("an allowed guest could not reach its target", "error", errGuestRoute, "connection-id", g.guest.ConnectionID)

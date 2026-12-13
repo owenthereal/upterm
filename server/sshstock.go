@@ -395,7 +395,11 @@ func (p *SSHRouting) stockConnection(ctx context.Context, accepted net.Conn, ins
 			// Counted as the stock path counts it: its upstream is up.
 			inst.authenticatedClient.Add(1)
 			leg.stage("forward")
-			return forwardSSH(guest.ctx, sshPeer{downstream, channels, requests}, guest.upstream.sshPeer, abortConnection, inst.stalledChannelAborts, nil)
+			var measured *guestUsage
+			if home, ok := guest.home.(*localHome); ok {
+				measured = guest.upstream.takeUsage(home, guest.guest.Origin.Ingress, time.Now())
+			}
+			return forwardSSHMeasured(guest.ctx, sshPeer{downstream, channels, requests}, guest.upstream.sshPeer, abortConnection, inst.stalledChannelAborts, nil, nil, measured)
 		}
 		return p.serveDelegatedGuest(ctx, guest, sshPeer{downstream, channels, requests}, stage, inst)
 	}
@@ -461,7 +465,11 @@ func (p *SSHRouting) stockConnection(ctx context.Context, accepted net.Conn, ins
 			return errGateRefused
 		}
 		leg.stage("forward")
-		return forwardSSH(ctx, peer, upstream.sshPeer, abortScopeFor(clientVersion), inst.stalledChannelAborts, rewrite)
+		var measured *guestUsage
+		if clientVersion != upterm.HostSSHClientVersion && !first.remote {
+			measured = upstream.takeUsage(first.home, first.creds.ingress, time.Now())
+		}
+		return forwardSSHMeasured(ctx, peer, upstream.sshPeer, abortScopeFor(clientVersion), inst.stalledChannelAborts, rewrite, nil, measured)
 	}
 	leg.upstreamFailed(ctx, err)
 	// Report the failure on a fresh budget rather than upstreamCtx's: on a dial

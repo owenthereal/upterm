@@ -767,7 +767,11 @@ func (p *SSHRouting) serveHopGate(ctx context.Context, peer sshPeer, auth *AuthR
 			return errGateRefused
 		}
 		leg.stage("forward")
-		return forwardSSHWithin(heldCtx, filtered, upstream.sshPeer, abortConnection, inst.stalledChannelAborts, nil, newGuestCapabilities(g.capabilities))
+		var measured *guestUsage
+		if home, ok := g.home.(*localHome); ok {
+			measured = upstream.takeUsage(home, auth.Ingress, time.Now())
+		}
+		return forwardSSHMeasured(heldCtx, filtered, upstream.sshPeer, abortConnection, inst.stalledChannelAborts, nil, newGuestCapabilities(g.capabilities), measured)
 	}
 	// A retired registration closes its host's upstream; the stock
 	// forwarder's bounded drain still delivers what the host already sent.
@@ -779,7 +783,11 @@ func (p *SSHRouting) serveHopGate(ctx context.Context, peer sshPeer, auth *AuthR
 		}
 	}()
 	leg.stage("forward")
-	return forwardSSH(heldCtx, filtered, upstream.sshPeer, abortConnection, inst.stalledChannelAborts, nil)
+	var measured *guestUsage
+	if home, ok := g.home.(*localHome); ok {
+		measured = upstream.takeUsage(home, auth.Ingress, time.Now())
+	}
+	return forwardSSHMeasured(heldCtx, filtered, upstream.sshPeer, abortConnection, inst.stalledChannelAborts, nil, nil, measured)
 }
 
 func freshModeRequest(id string) *GateModeRequest {

@@ -184,6 +184,7 @@ func (g *guestUsage) credit(dir usageDirection, kind usageCategory, n int) {
 	r.minuteBytes += bytes
 	r.total.PeakMinuteBytes = max(r.total.PeakMinuteBytes, r.minuteBytes)
 	r.mu.Unlock()
+	r.metrics.payloadBytes.With("direction", usageDirectionName(dir), "category", usageCategoryName(kind), "ingress", g.ingress).Add(float64(n))
 }
 
 // exit follows the final credited write. After cutoff it releases actual work
