@@ -119,7 +119,7 @@ func TestLoginSendsTheKeyAndSaysWhatBecameOfIt(t *testing.T) {
 			writeLoginPublic(t, filepath.Join(os.Getenv("HOME"), ".ssh"), "id_ed25519.pub", key)
 			a := &keyLoginAPI{base: &fakeCloud{origin: testCloudURL, interval: 5, polls: []pollAnswer{approved}}, outcome: tc.outcome}
 			prefix := keyLoginPrelude(testCloudURL, key, "~/.ssh/id_ed25519.pub")
-			res := runKeyLogin(t, a, prefix, "login", "--cloud-url", testCloudURL)
+			res := runKeyLogin(t, a, prefix, "login", "--login-server", testCloudURL)
 			require.Equal(t, 0, res.code, res.stderr)
 			require.Empty(t, res.stderr)
 			require.Equal(t, prefix+tc.line+"Plain ssh was not set up: upterm asks before it trusts a relay, and there is no terminal to ask in. Run upterm login in a terminal to set it up.\nHost a session with:  upterm host --as NAME\n", res.stdout)
@@ -137,7 +137,7 @@ func TestLoginOffersANamedCertificate(t *testing.T) {
 	path := writeLoginPublic(t, os.Getenv("HOME"), "selected-cert.pub", cert)
 	a := &keyLoginAPI{base: &fakeCloud{origin: testCloudURL, interval: 5, polls: []pollAnswer{approved}}, outcome: protocol.LoginKeyNotAdded}
 	prefix := keyLoginPrelude(testCloudURL, cert, "~/selected-cert.pub")
-	res := runKeyLogin(t, a, prefix, "login", "--cloud-url", testCloudURL, "-i", path)
+	res := runKeyLogin(t, a, prefix, "login", "--login-server", testCloudURL, "-i", path)
 	require.Equal(t, 0, res.code, res.stderr)
 	require.Empty(t, res.stderr)
 	require.Equal(t, cert.Marshal(), loginRequestOf(t, a.base).SSHPublicKey)
@@ -146,7 +146,7 @@ func TestLoginOffersANamedCertificate(t *testing.T) {
 func TestLoginWithNoKeySendsNone(t *testing.T) {
 	isolateCloud(t, "")
 	a := &keyLoginAPI{base: &fakeCloud{origin: testCloudURL, interval: 5, polls: []pollAnswer{approved}}}
-	res := runKeyLogin(t, a, "", "login", "--cloud-url", testCloudURL)
+	res := runKeyLogin(t, a, "", "login", "--login-server", testCloudURL)
 	require.Equal(t, 0, res.code, res.stderr)
 	require.Empty(t, res.stderr)
 	require.Nil(t, loginRequestOf(t, a.base).SSHPublicKey)
@@ -157,7 +157,7 @@ func TestLoginWithNoKeySendsNone(t *testing.T) {
 func TestLoginWithANamedUnreadableKeyMakesNoRequests(t *testing.T) {
 	isolateCloud(t, "")
 	a := &keyLoginAPI{base: &fakeCloud{origin: testCloudURL, interval: 5, polls: []pollAnswer{approved}}}
-	res := runKeyLogin(t, a, "", "login", "--cloud-url", testCloudURL, "--identity", filepath.Join(os.Getenv("HOME"), "missing"))
+	res := runKeyLogin(t, a, "", "login", "--login-server", testCloudURL, "--identity", filepath.Join(os.Getenv("HOME"), "missing"))
 	require.Equal(t, 1, res.code)
 	require.Empty(t, res.stdout)
 	require.Contains(t, res.stderr, "missing")
@@ -169,7 +169,7 @@ func TestLoginDoesNotSendAnOversizedKey(t *testing.T) {
 	require.Greater(t, len(cert.Marshal()), 4096)
 	path := writeLoginPublic(t, os.Getenv("HOME"), "large-cert.pub", cert)
 	a := &keyLoginAPI{base: &fakeCloud{origin: testCloudURL, interval: 5, polls: []pollAnswer{approved}}}
-	res := runKeyLogin(t, a, "", "login", "--cloud-url", testCloudURL, "-i", path)
+	res := runKeyLogin(t, a, "", "login", "--login-server", testCloudURL, "-i", path)
 	require.Equal(t, 0, res.code, res.stderr)
 	require.Empty(t, res.stderr)
 	require.Nil(t, loginRequestOf(t, a.base).SSHPublicKey)
@@ -184,11 +184,11 @@ func TestLoginHintNamesTheServiceWhenTheConfigNamesAnother(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			isolateCloud(t, config)
 			a := &keyLoginAPI{base: &fakeCloud{origin: testCloudURL, interval: 5, polls: []pollAnswer{approved}}}
-			res := runKeyLogin(t, a, "", "login", "--cloud-url", testCloudURL)
+			res := runKeyLogin(t, a, "", "login", "--login-server", testCloudURL)
 			require.Equal(t, 0, res.code, res.stderr)
 			command := "upterm host"
 			if config != "" {
-				command += " --cloud-url " + testCloudURL
+				command += " --login-server " + testCloudURL
 			}
 			require.True(t, strings.HasSuffix(res.stdout, "Host a session with:  "+command+" --as NAME\n"), res.stdout)
 		})
@@ -215,7 +215,7 @@ func TestLoginProgramOffersItsIsolatedHomeKey(t *testing.T) {
 	a.base.mu.Lock()
 	a.base.origin = srv.URL
 	a.base.mu.Unlock()
-	stdout, stderr, code := runBuilt(t, trustingBinary(t), []string{"UPTERMTEST_CA_FILE=" + writeCA(t, srv)}, "login", "--no-browser", "--cloud-url", srv.URL)
+	stdout, stderr, code := runBuilt(t, trustingBinary(t), []string{"UPTERMTEST_CA_FILE=" + writeCA(t, srv)}, "login", "--no-browser", "--login-server", srv.URL)
 	require.Equal(t, 0, code, stderr)
 	require.Empty(t, stderr)
 	require.Equal(t, keyLoginPrelude(srv.URL, key, "~/.ssh/id_ed25519.pub")+"Logged in as owner. Added this SSH key to your account.\nPlain ssh was not set up: upterm asks before it trusts a relay, and there is no terminal to ask in. Run upterm login in a terminal to set it up.\nHost a session with:  upterm host --as NAME\n", stdout)
@@ -240,7 +240,7 @@ func TestLoginKeySourceStaysOnOneLine(t *testing.T) {
 			}
 			a := &keyLoginAPI{base: &fakeCloud{origin: testCloudURL, interval: 5, polls: []pollAnswer{approved}}}
 			prefix := keyLoginPrelude(testCloudURL, key, display)
-			res := runKeyLogin(t, a, prefix, append([]string{"login", "--cloud-url", testCloudURL}, args...)...)
+			res := runKeyLogin(t, a, prefix, append([]string{"login", "--login-server", testCloudURL}, args...)...)
 			require.Equal(t, 0, res.code, res.stderr)
 			require.Empty(t, res.stderr)
 			require.Equal(t, key.Marshal(), loginRequestOf(t, a.base).SSHPublicKey)
@@ -274,7 +274,7 @@ func TestLoginWithoutAHomeStillWorks(t *testing.T) {
 				last = "Logged in as owner.\n"
 			}
 			a := &keyLoginAPI{base: &fakeCloud{origin: testCloudURL, interval: 5, polls: []pollAnswer{approved}}}
-			res := runKeyLogin(t, a, beforePoll, "login", "--cloud-url", testCloudURL)
+			res := runKeyLogin(t, a, beforePoll, "login", "--login-server", testCloudURL)
 			require.Equal(t, 0, res.code, res.stderr)
 			require.Empty(t, res.stderr)
 			require.Equal(t, prefix+last+"Plain ssh was not set up: upterm asks before it trusts a relay, and there is no terminal to ask in. Run upterm login in a terminal to set it up.\nHost a session with:  upterm host --as NAME\n", res.stdout)
@@ -336,7 +336,7 @@ func TestLoginRejectsAnExplicitlyEmptyIdentity(t *testing.T) {
 			t.Setenv("SSH_AUTH_SOCK", socket)
 			unchanged := savedKeyLoginState(t)
 			a := &keyLoginAPI{base: &fakeCloud{origin: testCloudURL, interval: 5, polls: []pollAnswer{approved}}}
-			res := runKeyLogin(t, a, "", append([]string{"login", "--cloud-url", testCloudURL}, tc.args...)...)
+			res := runKeyLogin(t, a, "", append([]string{"login", "--login-server", testCloudURL}, tc.args...)...)
 			require.Equal(t, 1, res.code, "requests=%d agent lists=%d", len(a.base.seen()), agent.lists.Load())
 			require.Empty(t, res.stdout)
 			require.Equal(t, "upterm: --identity must not be empty\n", res.stderr)
@@ -353,7 +353,7 @@ func TestLoginWithAnUnreadableKeyDisplaysOneSafeLine(t *testing.T) {
 	file := filepath.Join(os.Getenv("HOME"), "missing\nkey")
 	safe := filepath.Join(os.Getenv("HOME"), "missing�key")
 	a := &keyLoginAPI{base: &fakeCloud{origin: testCloudURL, interval: 5, polls: []pollAnswer{approved}}}
-	res := runKeyLogin(t, a, "", "login", "--cloud-url", testCloudURL, "-i", file)
+	res := runKeyLogin(t, a, "", "login", "--login-server", testCloudURL, "-i", file)
 	require.Equal(t, 1, res.code)
 	require.Empty(t, res.stdout)
 	require.Empty(t, a.base.seen())

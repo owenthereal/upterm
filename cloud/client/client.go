@@ -20,9 +20,9 @@ import (
 
 var (
 	ErrInvalidService  = protocol.ErrInvalidServiceURL
-	ErrInvalidRequest  = errors.New("invalid Upterm Cloud request or credential")
-	ErrInvalidResponse = errors.New("invalid Upterm Cloud response; operation outcome unknown")
-	ErrUnavailable     = errors.New("Upterm Cloud unavailable; operation outcome unknown") //nolint:staticcheck // ST1005: Upterm Cloud is the product name in established user-visible wording.
+	ErrInvalidRequest  = errors.New("invalid Upterm request or credential")
+	ErrInvalidResponse = errors.New("invalid Upterm response; operation outcome unknown")
+	ErrUnavailable     = errors.New("Upterm unavailable; operation outcome unknown") //nolint:staticcheck // ST1005: Upterm is the product name in established user-visible wording.
 	// ErrReservationExpired is protocol.ErrReservationExpired: a start result
 	// that arrived past its activation deadline.
 	ErrReservationExpired = protocol.ErrReservationExpired
@@ -47,9 +47,9 @@ type APIError struct {
 
 func (e *APIError) Error() string {
 	if e.Code != "" {
-		return fmt.Sprintf("Upterm Cloud returned HTTP %d (%s)", e.StatusCode, e.Code)
+		return fmt.Sprintf("Upterm returned HTTP %d (%s)", e.StatusCode, e.Code)
 	}
-	return fmt.Sprintf("Upterm Cloud returned HTTP %d", e.StatusCode)
+	return fmt.Sprintf("Upterm returned HTTP %d", e.StatusCode)
 }
 
 // maxBody bounds every request and response body.

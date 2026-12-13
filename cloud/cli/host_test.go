@@ -75,7 +75,7 @@ func TestCloudHostOutput(t *testing.T) {
 			require.Equal(t, tc.relay, p.Relay)
 			require.Equal(t, "owner+work", p.GuestAddress)
 			require.Equal(t, sessiondir.DelegationDisplay{
-				Authority: "Upterm Cloud",
+				Authority: "Upterm",
 				Links:     []sessiondir.DelegationLink{{Label: "Add another device", URL: "https://cloud.example/setup"}},
 				Notes:     []string{},
 			}, p.Display)
@@ -136,7 +136,7 @@ func TestCloudModeRefusesAnonymousSessionFlags(t *testing.T) {
 	authorizedKeysFile := filepath.Join(t.TempDir(), "authorized_keys")
 	require.NoError(t, os.WriteFile(authorizedKeysFile, ssh.MarshalAuthorizedKey(newSigner().PublicKey()), 0o600))
 	refusal := func(source string) string {
-		return "upterm: Hosting on Upterm Cloud (--as) cannot be combined with " + source + ".\n" +
+		return "upterm: Hosting with your Upterm account (--as) cannot be combined with " + source + ".\n" +
 			"Run without --as to use that option.\n"
 	}
 	for _, tc := range []struct {
@@ -169,7 +169,7 @@ func TestCloudModeRefusesAnonymousSessionFlags(t *testing.T) {
 			for k, v := range tc.env {
 				env = append(env, k+"="+v)
 			}
-			args := append([]string{"host", "--as", "work", "--cloud-url", testCloudURL, "--accept"}, tc.args...)
+			args := append([]string{"host", "--as", "work", "--login-server", testCloudURL, "--accept"}, tc.args...)
 			stdout, stderr, code := runBuilt(t, uptermBinary(t), env, append(args, "--", "true")...)
 			require.Equal(t, 1, code)
 			require.Empty(t, stdout)
@@ -190,15 +190,17 @@ func TestCloudModeNeedsItsService(t *testing.T) {
 		args   []string
 		stderr string
 	}{
-		{"no --cloud-url", []string{"--as", "work"}, "upterm: No Upterm Cloud service is set. Run upterm login --cloud-url URL.\n"},
-		{"an invalid name", []string{"--as", "no/such", "--cloud-url", testCloudURL}, "upterm: invalid --as: give a name of up to 63 letters, digits, \".\", \"_\" or \"-\", starting with a letter or digit and not ending in \".\", such as --as work. Your username is added for you; leave it out.\n"},
-		{"a plain HTTP service", []string{"--as", "work", "--cloud-url", "http://cloud.test"}, "upterm: --cloud-url: the Upterm Cloud service must be an HTTPS origin without credentials, path, query or fragment\n"},
+		{"not logged in", []string{"--as", "work"}, "upterm: Not logged in to https://cloud.upterm.dev. Run upterm login first.\n(see LOG)\n"},
+		{"an invalid name", []string{"--as", "no/such", "--login-server", testCloudURL}, "upterm: invalid --as: give a name of up to 63 letters, digits, \".\", \"_\" or \"-\", starting with a letter or digit and not ending in \".\", such as --as work. Your username is added for you; leave it out.\n"},
+		{"a plain HTTP service", []string{"--as", "work", "--login-server", "http://cloud.test"}, "upterm: --login-server: the login server must be an HTTPS origin without credentials, path, query or fragment\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateCloud(t, "")
-			_, stderr, code := runBuilt(t, uptermBinary(t), nil, append(append([]string{"host", "--accept"}, tc.args...), "--", "true")...)
+			proxy, proxied := refusingProxy(t)
+			_, stderr, code := runBuilt(t, uptermBinary(t), []string{"HTTPS_PROXY=" + proxy}, append(append([]string{"host", "--accept"}, tc.args...), "--", "true")...)
 			require.Equal(t, 1, code)
-			require.Equal(t, tc.stderr, stderr)
+			require.Equal(t, strings.ReplaceAll(tc.stderr, "LOG", utils.UptermLogFilePath()), stderr)
+			require.Empty(t, proxied())
 		})
 	}
 }
@@ -215,9 +217,9 @@ func TestAsIsPerRun(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateCloud(t, tc.config)
-			_, stderr, _ := runBuilt(t, uptermBinary(t), tc.env, "host", "--cloud-url", testCloudURL, "--server", "ssh://127.0.0.1:1", "--accept", "--", "true")
+			_, stderr, _ := runBuilt(t, uptermBinary(t), tc.env, "host", "--login-server", testCloudURL, "--server", "ssh://127.0.0.1:1", "--accept", "--", "true")
 			require.True(t, strings.HasPrefix(stderr, strings.ReplaceAll(tc.notice, "CONFIG", utils.UptermConfigFilePath())), stderr)
-			require.NotContains(t, stderr, "Hosting on Upterm Cloud", "a run of a session name upterm host wasn't given on its command line")
+			require.NotContains(t, stderr, "Hosting with your Upterm account", "a run of a session name upterm host wasn't given on its command line")
 		})
 	}
 }
@@ -377,8 +379,8 @@ func testCloudRun(t *testing.T) host.Run {
 func testBroker(t *testing.T, origin, name string) host.Broker {
 	t.Helper()
 	b, err := Extension().Broker(context.Background(), command.Handoff{Payload: []byte(origin), Options: command.HostOptions{Extension: map[string]command.FlagValue{
-		"as":         {Value: name, Source: command.SourceCommandLine},
-		cloudURLFlag: {Value: origin, Source: command.SourceCommandLine},
+		"as":            {Value: name, Source: command.SourceCommandLine},
+		loginServerFlag: {Value: origin, Source: command.SourceCommandLine},
 	}}})
 	require.NoError(t, err)
 	return b
@@ -466,11 +468,11 @@ func TestStartLostResponseReusesOperation(t *testing.T) {
 func TestCloudStartFailureText(t *testing.T) {
 	const (
 		otherLogin  = "owner+work is held by a session from an earlier or different login.\nStop that session at " + testCloudURL + ", then try again."
-		unverified  = "Could not verify local session ownership. No Cloud session was replaced."
-		changed     = "owner+work changed while starting. No session was replaced.\nRun upterm session list --cloud-url " + testCloudURL + " --all to see it, then try again."
-		expired     = "The Upterm Cloud reservation expired before startup. No command was launched. Run the host command again."
-		unknown     = "Upterm Cloud start outcome is unknown. No command was launched. Run the host command again; Upterm Cloud will check the address before starting."
-		notAccepted = "Upterm Cloud did not accept the CLI login for " + testCloudURL + ". Run upterm login --cloud-url " + testCloudURL + " again."
+		unverified  = "Could not verify local session ownership. No session was replaced."
+		changed     = "owner+work changed while starting. No session was replaced.\nRun upterm session list --login-server " + testCloudURL + " --all to see it, then try again."
+		expired     = "The reservation expired before startup. No command was launched. Run the host command again."
+		unknown     = "The start's outcome is unknown. No command was launched. Run the host command again; Upterm will check the address before starting."
+		notAccepted = "Upterm did not accept the login for " + testCloudURL + ". Run upterm login --login-server " + testCloudURL + " again."
 	)
 	conflict := func(code, login string) startAnswer { return conflictAnswer(code, testCloudSessionID, login) }
 	ours := conflict(protocol.CodeAddressOccupied, testLoginID)
@@ -524,7 +526,7 @@ func TestCloudStartFailureText(t *testing.T) {
 		isolateCloud(t, "")
 		a := &startAPI{answers: []startAnswer{{status: http.StatusCreated}}}
 		_, err := startOnce(t, a, "work")
-		require.EqualError(t, err, "Not logged in to "+testCloudURL+". Run upterm login --cloud-url "+testCloudURL+" first.")
+		require.EqualError(t, err, "Not logged in to "+testCloudURL+". Run upterm login --login-server "+testCloudURL+" first.")
 		requests, _ := a.seen()
 		require.Empty(t, requests, "nothing is started without a login")
 	})
@@ -804,7 +806,7 @@ func (f *cloudFixture) cloudHost(t *testing.T, name string, args ...string) (std
 	if name != "" {
 		args = append([]string{"--name", name}, args...)
 	}
-	stdout, stderr, code = runBuilt(t, trustingBinary(t), []string{"UPTERMTEST_CA_FILE=" + f.caFile}, append([]string{"host", "--as", "work", "--cloud-url", f.origin}, args...)...)
+	stdout, stderr, code = runBuilt(t, trustingBinary(t), []string{"UPTERMTEST_CA_FILE=" + f.caFile}, append([]string{"host", "--as", "work", "--login-server", f.origin}, args...)...)
 	if name != "" {
 		stopAtEnd(t, name)
 	}
@@ -867,7 +869,7 @@ func TestNoCloudTOFU(t *testing.T) {
 	require.NotContains(t, info, "open")
 	require.Equal(t, "delegated", info["access"], "a Cloud session's guests are Upterm Cloud's to decide")
 	require.Equal(t, map[string]any{
-		"authority":         "Upterm Cloud",
+		"authority":         "Upterm",
 		"service":           f.origin,
 		"account":           testAccountID,
 		"login":             testLoginID,
@@ -890,7 +892,7 @@ func bannerOf(f *cloudFixture, name string) []string {
 	return []string{
 		"Session: owner+work",
 		"Name: " + name,
-		"Access: decided by Upterm Cloud",
+		"Access: decided by Upterm",
 		"➤ SSH:",
 		fmt.Sprintf("ssh owner+work@127.0.0.1 -p %d", f.port),
 		"➤ URI:",
@@ -940,7 +942,7 @@ func TestCloudStartRefusalFromTheCommandLine(t *testing.T) {
 		want   string
 	}{
 		{"one line", startAnswer{status: http.StatusGone, body: `{"code":"expired"}`},
-			"The Upterm Cloud reservation expired before startup. No command was launched. Run the host command again."},
+			"The reservation expired before startup. No command was launched. Run the host command again."},
 		{"two lines", conflictAnswer(protocol.CodeDifferentLogin, testCloudSessionID, testOtherLoginID),
 			"owner+work is held by a session from an earlier or different login.\nStop that session at ORIGIN, then try again."},
 	} {
@@ -954,7 +956,7 @@ func TestCloudStartRefusalFromTheCommandLine(t *testing.T) {
 			saveTestLogin(t, origin)
 
 			stdout, stderr, code := runBuilt(t, trustingBinary(t), []string{"UPTERMTEST_CA_FILE=" + writeCA(t, api)},
-				"host", "--name", "home", "--as", "work", "--cloud-url", origin, "--detach", "--accept", "--", "true")
+				"host", "--name", "home", "--as", "work", "--login-server", origin, "--detach", "--accept", "--", "true")
 			require.Equal(t, 1, code)
 			require.Empty(t, stdout)
 			require.Equal(t, "upterm: "+strings.ReplaceAll(tc.want, "ORIGIN", origin)+"\n(see "+utils.UptermLogFilePath()+")\n", stderr)
@@ -1017,8 +1019,8 @@ func TestCloudDecisionNotices(t *testing.T) {
 		disposition server.DelegatedDisposition
 		notice      string
 	}{
-		{"stopped", server.DelegatedDisposition_DELEGATED_STOPPED, "Upterm Cloud stopped the session. Terminating the hosted command."},
-		{"withdrawn", server.DelegatedDisposition_DELEGATED_WITHDRAWN, "Upterm Cloud withdrew remote access. The command is still running locally as home.\n" +
+		{"stopped", server.DelegatedDisposition_DELEGATED_STOPPED, "Upterm stopped the session. Terminating the hosted command."},
+		{"withdrawn", server.DelegatedDisposition_DELEGATED_WITHDRAWN, "Upterm withdrew remote access. The command is still running locally as home.\n" +
 			"Use upterm attach home to return, or upterm session stop home to stop it."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1063,7 +1065,7 @@ func TestCloudSessionAccess(t *testing.T) {
 
 	stdout, stderr, code := f.upterm(t, "session", "info", "cloud")
 	require.Equal(t, 0, code, stderr)
-	require.Contains(t, strings.Join(strings.Fields(stdout), " "), "Access: decided by Upterm Cloud")
+	require.Contains(t, strings.Join(strings.Fields(stdout), " "), "Access: decided by Upterm")
 	require.NotContains(t, stdout, "anyone with the session ID")
 	stdout, stderr, code = f.upterm(t, "session", "info", "plain")
 	require.Equal(t, 0, code, stderr)
@@ -1085,7 +1087,7 @@ func TestCloudWithdrawnIsSaid(t *testing.T) {
 
 		stdout, stderr, code := f.upterm(t, "session", "info", "home")
 		require.Equal(t, 0, code, stderr)
-		require.Contains(t, strings.Join(strings.Fields(stdout), " "), "Hint: Upterm Cloud withdrew remote access. The command is still running locally as home. "+
+		require.Contains(t, strings.Join(strings.Fields(stdout), " "), "Hint: Upterm withdrew remote access. The command is still running locally as home. "+
 			"Use upterm attach home to return, or upterm session stop home to stop it.")
 		require.NotContains(t, stdout, "can't reconnect")
 	})
@@ -1104,7 +1106,7 @@ func TestCloudWithdrawnIsSaid(t *testing.T) {
 
 		stdout, stderr, code := f.upterm(t, "session", "info", "home")
 		require.Equal(t, 0, code, stderr)
-		require.Contains(t, strings.Join(strings.Fields(stdout), " "), "Hint: the relay refused this session's registration with Upterm Cloud; upterm keeps retrying, slowly.")
+		require.Contains(t, strings.Join(strings.Fields(stdout), " "), "Hint: the relay refused this session's registration with Upterm; upterm keeps retrying, slowly.")
 	})
 
 	t.Run("the attached terminal's ~?", func(t *testing.T) {
@@ -1117,7 +1119,7 @@ func TestCloudWithdrawnIsSaid(t *testing.T) {
 		awaitRecord(t, "home", "is withdrawn", withdrawnHere)
 
 		fg.typeIn(t, "\r~?")
-		fg.awaitShows(t, "upterm: session home: 0 guests; Upterm Cloud withdrew remote access. The command is still running locally as home.\n"+
+		fg.awaitShows(t, "upterm: session home: 0 guests; Upterm withdrew remote access. The command is still running locally as home.\n"+
 			"upterm: Use upterm attach home to return, or upterm session stop home to stop it.\n")
 		require.NotContains(t, fg.output(), "can't reconnect")
 	})
@@ -1194,7 +1196,7 @@ func show(out io.Writer, ptmx *os.File) {
 // own, with command, and stops what is left of the session when the test ends.
 func (f *cloudFixture) foregroundHost(t *testing.T, name string, command ...string) *foreground {
 	t.Helper()
-	cmd := exec.Command(trustingBinary(t), append([]string{"host", "--name", name, "--as", "work", "--cloud-url", f.origin, "--accept", "--"}, command...)...)
+	cmd := exec.Command(trustingBinary(t), append([]string{"host", "--name", name, "--as", "work", "--login-server", f.origin, "--accept", "--"}, command...)...)
 	cmd.Env = builtEnv("UPTERMTEST_CA_FILE="+f.caFile, "TERM=xterm")
 	fg := startForeground(t, cmd)
 	t.Cleanup(func() { stopAtEndNow(t, name) })
@@ -1281,7 +1283,7 @@ func stopAtEndNow(t *testing.T, name string) {
 // one, and Upterm Cloud's withdrawal of a session that goes on running.
 func TestCloudEndLines(t *testing.T) {
 	const (
-		withdrawal = "upterm: Upterm Cloud withdrew remote access. The command is still running locally as s.\n" +
+		withdrawal = "upterm: Upterm withdrew remote access. The command is still running locally as s.\n" +
 			"Use upterm attach s to return, or upterm session stop s to stop it."
 		detached = "upterm: detached; the session continues. Reattach with upterm attach s, or stop it with upterm session stop s"
 	)
@@ -1293,7 +1295,7 @@ func TestCloudEndLines(t *testing.T) {
 		detach bool
 		want   string
 	}{
-		{"stopped by Upterm Cloud", server.DelegatedDisposition_DELEGATED_STOPPED, false, "upterm: Upterm Cloud stopped the session. Terminating the hosted command."},
+		{"stopped by Upterm Cloud", server.DelegatedDisposition_DELEGATED_STOPPED, false, "upterm: Upterm stopped the session. Terminating the hosted command."},
 		{"detached once withdrawn", server.DelegatedDisposition_DELEGATED_WITHDRAWN, true, detached + "\n" + withdrawal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1339,7 +1341,7 @@ func TestCloudSessionInfo(t *testing.T) {
 
 	stdout, stderr, code = f.upterm(t, "session", "info", "home")
 	require.Equal(t, 0, code, stderr)
-	require.Contains(t, strings.Join(strings.Fields(stdout), " "), "Access: decided by Upterm Cloud")
+	require.Contains(t, strings.Join(strings.Fields(stdout), " "), "Access: decided by Upterm")
 	require.NotContains(t, stdout, "anyone with the session ID")
 
 	admin, ok := info["adminSocket"].(string)
@@ -1654,7 +1656,7 @@ func TestSupersedeLostResponse(t *testing.T) {
 // whether before Upterm Cloud is asked or once Upterm Cloud has named this
 // login's session.
 func TestUnverifiedOwnershipReplacesNothing(t *testing.T) {
-	const unverified = "Could not verify local session ownership. No Cloud session was replaced."
+	const unverified = "Could not verify local session ownership. No session was replaced."
 	unreadable := func(t *testing.T) {
 		dir := claimSession(t, "other")
 		releaseAtEnd(t, dir)

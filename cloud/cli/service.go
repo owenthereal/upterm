@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"os"
 	"strings"
 
 	"github.com/owenthereal/upterm/cloud/client"
@@ -10,16 +11,31 @@ import (
 	"github.com/owenthereal/upterm/utils"
 )
 
+const errEmptyService = cloudMessage("--login-server is empty. Give the login server's HTTPS origin, or leave the flag out.")
+
+// defaultLoginServer is the service used when none is given, configured or remembered.
+const defaultLoginServer = "https://cloud.upterm.dev"
+
 const (
-	errNoService    = cloudMessage("No Upterm Cloud service is set. Run upterm login --cloud-url URL.")
-	errEmptyService = cloudMessage("--cloud-url is empty. Give the service's HTTPS origin, or leave the flag out to use the remembered service.")
+	loginServerVariable     = "UPTERM_LOGIN_SERVER"
+	obsoleteServiceVariable = "UPTERM_CLOUD_URL"
+	errObsoleteVariable     = cloudMessage("UPTERM_CLOUD_URL has been renamed to UPTERM_LOGIN_SERVER. Update your environment and try again.")
 )
 
-// chosenService takes a supplied flag or setting before the current service.
+// chosenService takes a supplied flag or setting before the current service,
+// and defaultLoginServer when there is neither; choosing it saves nothing.
 // An explicitly empty value never falls through to a remembered login.
+// obsoleteServiceVariable, set to anything, is refused unless
+// loginServerVariable is set too: an explicit flag can't lift it, as a
+// configured value reaches supplied through the same flag.
 func chosenService(given string, supplied bool) (string, *client.Client, error) {
+	if _, obsolete := os.LookupEnv(obsoleteServiceVariable); obsolete {
+		if _, set := os.LookupEnv(loginServerVariable); !set {
+			return "", nil, errObsoleteVariable
+		}
+	}
 	if !supplied {
-		setting, err := command.ConfiguredValue("cloud", cloudURLFlag)
+		setting, err := command.ConfiguredValue("cloud", loginServerFlag)
 		if err != nil {
 			return "", nil, err
 		}
@@ -36,12 +52,12 @@ func chosenService(given string, supplied bool) (string, *client.Client, error) 
 		return "", nil, err
 	}
 	if origin == "" {
-		return "", nil, errNoService
+		return cloudService(defaultLoginServer)
 	}
 	return cloudService(origin)
 }
 
-// bareService is the service another command without --cloud-url would use.
+// bareService is the service another command without --login-server would use.
 func bareService() string {
 	origin, _, _ := chosenService("", false)
 	return origin
@@ -53,7 +69,7 @@ func hint(path, rest, origin string) string {
 		if strings.HasPrefix(origin, "https://[") {
 			origin = `"` + origin + `"`
 		}
-		path += " --cloud-url " + origin
+		path += " --login-server " + origin
 	}
 	if rest != "" {
 		return path + " " + rest

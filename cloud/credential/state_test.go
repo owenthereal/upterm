@@ -271,13 +271,13 @@ func TestInvalidStateFilesNameTheirKind(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := s.Current(); err == nil || err.Error() != "invalid Upterm Cloud current service: "+current {
+			if _, err := s.Current(); err == nil || err.Error() != "invalid Upterm current service: "+current {
 				t.Errorf("Current: %v", err)
 			}
-			if _, err := s.LoadRelayTrust(service); err == nil || err.Error() != "invalid Upterm Cloud relay trust: "+relay {
+			if _, err := s.LoadRelayTrust(service); err == nil || err.Error() != "invalid Upterm relay trust: "+relay {
 				t.Errorf("LoadRelayTrust: %v", err)
 			}
-			if _, err := s.Load(service); err == nil || err.Error() != "invalid Upterm Cloud CLI login: "+saved {
+			if _, err := s.Load(service); err == nil || err.Error() != "invalid saved Upterm login: "+saved {
 				t.Errorf("Load: %v", err)
 			}
 		})

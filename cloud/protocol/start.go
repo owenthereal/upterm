@@ -15,11 +15,11 @@ import (
 )
 
 var (
-	ErrInvalidStart = errors.New("invalid Cloud session start")
+	ErrInvalidStart = errors.New("invalid session start")
 	// ErrReservationExpired is a start result whose activation deadline had
 	// already passed when it arrived. Nothing may launch under it: the next
 	// attempt is a new invocation with a new operation.
-	ErrReservationExpired = errors.New("the Upterm Cloud reservation expired before startup")
+	ErrReservationExpired = errors.New("the reservation expired before startup")
 )
 
 // maxRelayHostKeys bounds the relay's host key pins in a start result.

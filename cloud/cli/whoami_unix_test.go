@@ -112,9 +112,15 @@ func whoamiConfirmed(origin string) string {
 func whoamiFallback(origin string) string { return "owner at " + origin + " (expires 2034-07-09)\n" }
 func whoamiRun(t *testing.T, srv *httptest.Server, args ...string) (string, string, int) {
 	t.Helper()
-	extra := []string{"UPTERMTEST_CA_FILE=" + writeCA(t, srv)}
-	if value, set := os.LookupEnv("UPTERM_CLOUD_URL"); set {
-		extra = append(extra, "UPTERM_CLOUD_URL="+value)
+	return whoamiRunWith(t, srv, nil, args...)
+}
+
+// whoamiRunWith is whoamiRun with extra in the built upterm's environment too.
+func whoamiRunWith(t *testing.T, srv *httptest.Server, extra []string, args ...string) (string, string, int) {
+	t.Helper()
+	extra = append([]string{"UPTERMTEST_CA_FILE=" + writeCA(t, srv)}, extra...)
+	if value, set := os.LookupEnv("UPTERM_LOGIN_SERVER"); set {
+		extra = append(extra, "UPTERM_LOGIN_SERVER="+value)
 	}
 	return runBuilt(t, trustingBinary(t), extra, args...)
 }
@@ -215,26 +221,28 @@ func TestWhoamiOutcomes(t *testing.T) {
 				oldBytes = relayRead(t, e.file)
 				a.setManifest(relayManifest(t, 7, relayPublic(t)))
 			}
-			args := []string{"whoami", "--cloud-url", srv.URL}
+			args := []string{"whoami", "--login-server", srv.URL}
 			if tc.noService {
 				args = []string{"whoami"}
 			}
 			if tc.envService {
-				t.Setenv("UPTERM_CLOUD_URL", srv.URL)
+				t.Setenv("UPTERM_LOGIN_SERVER", srv.URL)
 				args = []string{"whoami"}
 			}
 			if tc.emptyEquals || tc.emptyArgument {
 				require.NoError(t, store.SetCurrent(srv.URL))
-				args = []string{"whoami", "--cloud-url="}
+				args = []string{"whoami", "--login-server="}
 				if tc.emptyArgument {
-					args = []string{"whoami", "--cloud-url", ""}
+					args = []string{"whoami", "--login-server", ""}
 				}
 			}
 			current, err := store.Current()
 			require.NoError(t, err)
-			stdout, stderr, code := whoamiRun(t, srv, args...)
+			proxy, proxied := refusingProxy(t)
+			stdout, stderr, code := whoamiRunWith(t, srv, []string{"HTTPS_PROXY=" + proxy}, args...)
 			detail := fmt.Sprintf("stdout=%q stderr=%q requests=%+v", stdout, stderr, a.seen())
 			require.Equal(t, tc.wantStatus, code, detail)
+			require.Empty(t, proxied())
 			whoamiRequests(t, a, tc.requests, 0)
 			wantOut := ""
 			if tc.wantStatus == 0 {
@@ -246,19 +254,19 @@ func TestWhoamiOutcomes(t *testing.T) {
 			wantErr := ""
 			switch tc.message {
 			case "no service":
-				wantErr = "upterm: Not logged in. Run upterm login --cloud-url URL.\n"
+				wantErr = "upterm: Not logged in. Run upterm login.\n"
 			case "not logged in":
-				wantErr = "upterm: Not logged in. Run upterm login --cloud-url " + srv.URL + ".\n"
+				wantErr = "upterm: Not logged in. Run upterm login --login-server " + srv.URL + ".\n"
 			case "not logged in bare":
 				wantErr = "upterm: Not logged in. Run upterm login.\n"
 			case "empty":
-				wantErr = "upterm: --cloud-url is empty. Give the service's HTTPS origin, or leave the flag out to use the remembered service.\n"
+				wantErr = "upterm: --login-server is empty. Give the login server's HTTPS origin, or leave the flag out.\n"
 			case "not accepted":
-				wantErr = "upterm: Upterm Cloud did not accept the CLI login for " + srv.URL + ". Run upterm login --cloud-url " + srv.URL + " again.\n"
+				wantErr = "upterm: Upterm did not accept the login for " + srv.URL + ". Run upterm login --login-server " + srv.URL + " again.\n"
 			case "suspended":
 				wantErr = "upterm: This account is suspended.\n"
 			case "unconfirmed":
-				wantErr = "upterm: Upterm Cloud could not confirm this login just now.\n"
+				wantErr = "upterm: Upterm could not confirm this login just now.\n"
 			}
 			require.Equal(t, wantErr, stderr)
 			if !tc.noLogin {
@@ -315,7 +323,7 @@ func TestWhoamiRefreshesAnAuthorizedRelay(t *testing.T) {
 				next = relayManifest(t, 5, key)
 			}
 			a.setManifest(next)
-			stdout, stderr, code := whoamiRun(t, srv, "whoami", "--cloud-url", srv.URL)
+			stdout, stderr, code := whoamiRun(t, srv, "whoami", "--login-server", srv.URL)
 			require.Equal(t, 0, code, stderr)
 			require.Equal(t, whoamiConfirmed(srv.URL), stdout)
 			whoamiRequests(t, a, 1, 1)
@@ -351,7 +359,7 @@ func TestWhoamiReportsTheRelayHolderOnStderr(t *testing.T) {
 	relaySeed(t, e, other, held, key)
 	before := relayRead(t, file)
 	a.setManifest(relayManifest(t, 7, relayPublic(t)))
-	stdout, stderr, code := whoamiRun(t, srv, "whoami", "--cloud-url", srv.URL)
+	stdout, stderr, code := whoamiRun(t, srv, "whoami", "--login-server", srv.URL)
 	require.Equal(t, 0, code, stderr)
 	require.Equal(t, whoamiConfirmed(srv.URL), stdout)
 	require.Equal(t, "upterm: relay.example:22 is already trusted for "+other+", so upterm added nothing for "+srv.URL+".\n", stderr)
@@ -367,9 +375,9 @@ func TestWhoamiHelpAndArguments(t *testing.T) {
 	require.Equal(t, "whoami", cmd.Name())
 	require.Nil(t, cmd.Flags().Lookup("output"))
 	require.Nil(t, cmd.Flags().ShorthandLookup("o"))
-	require.Contains(t, cmd.Long, "Upterm Cloud")
-	require.Contains(t, cmd.Long, "preview and may change")
-	require.True(t, strings.HasSuffix(strings.Join(strings.Fields(cmd.Long), " "), "Exit status: 0 when Upterm Cloud confirms the login; 1 when there is no CLI login, Upterm Cloud does not accept or cannot confirm it, the account is suspended, or for a usage or configuration error."))
+	require.NotContains(t, cmd.Long, "Upterm Cloud")
+	require.NotContains(t, cmd.Long, "preview")
+	require.True(t, strings.HasSuffix(strings.Join(strings.Fields(cmd.Long), " "), "Exit status: 0 when the service confirms the login; 1 when there is no login, the service does not accept or cannot confirm it, the account is suspended, or for a usage or configuration error."))
 	for _, args := range [][]string{{"whoami", "-o", "json"}, {"whoami", "extra"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			isolateCloud(t, "")
@@ -431,7 +439,7 @@ func TestTwoCommandsRotatingAtOnceKeepTheNewest(t *testing.T) {
 			done := make(chan whoamiProcessResult, 2)
 			t.Cleanup(func() { cancel(); wg.Wait() })
 			for range 2 {
-				cmd := exec.CommandContext(ctx, bin, "whoami", "--cloud-url", srv.URL)
+				cmd := exec.CommandContext(ctx, bin, "whoami", "--login-server", srv.URL)
 				cmd.Env = builtEnv("UPTERMTEST_CA_FILE=" + ca)
 				cmd.WaitDelay = time.Second
 				var out, errOut bytes.Buffer

@@ -32,11 +32,11 @@ const LoginVersion = 1
 const maxLogin = 64 * 1024
 
 var (
-	ErrNotFound          = errors.New("no Upterm Cloud CLI login")
-	ErrInsecure          = errors.New("the Upterm Cloud credential path is a symlink, or other users can reach it")
-	ErrInvalidLogin      = errors.New("invalid Upterm Cloud CLI login")
-	ErrInvalidCurrent    = errors.New("invalid Upterm Cloud current service")
-	ErrInvalidRelayTrust = errors.New("invalid Upterm Cloud relay trust")
+	ErrNotFound          = errors.New("no saved Upterm login")
+	ErrInsecure          = errors.New("the Upterm credential path is a symlink, or other users can reach it")
+	ErrInvalidLogin      = errors.New("invalid saved Upterm login")
+	ErrInvalidCurrent    = errors.New("invalid Upterm current service")
+	ErrInvalidRelayTrust = errors.New("invalid Upterm relay trust")
 )
 
 // Login is one CLI login. Credential is its bearer; copying the file
@@ -226,7 +226,7 @@ func (s *Store) locate(service, directory string) (origin, path string, err erro
 
 func (s *Store) cloudPath(name string) (string, error) {
 	if s == nil || s.root == "" {
-		return "", errors.New("no state directory for the Upterm Cloud credential")
+		return "", errors.New("no state directory for the Upterm credential")
 	}
 	return filepath.Join(s.root, "cloud", name), nil
 }

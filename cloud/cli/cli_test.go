@@ -31,7 +31,7 @@ const (
 	testPollSecret = "utc1_sentinel-poll-secret"
 	testCloudURL   = "https://cloud.test"
 	pollPath       = "/v1/logins/poll"
-	unconfirmed    = "upterm: Upterm Cloud logout is unconfirmed. Your local credential was kept so you can retry.\n"
+	unconfirmed    = "upterm: Logout is unconfirmed. Your local credential was kept so you can retry.\n"
 )
 
 func TestMain(m *testing.M) {
@@ -69,7 +69,7 @@ func isolateCloud(t *testing.T, config string) string {
 	t.Setenv("XDG_STATE_HOME", dir)
 	t.Setenv("XDG_RUNTIME_DIR", dir)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
-	for _, name := range []string{"UPTERM_CLOUD_URL", "DEBUG", "SSH_AUTH_SOCK"} {
+	for _, name := range []string{"UPTERM_LOGIN_SERVER", "UPTERM_CLOUD_URL", "DEBUG", "SSH_AUTH_SOCK"} {
 		t.Setenv(name, "")
 		require.NoError(t, os.Unsetenv(name))
 	}

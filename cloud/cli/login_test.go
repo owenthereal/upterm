@@ -161,7 +161,7 @@ func TestLoginSavesTheCLILoginAndPrintsNoSecret(t *testing.T) {
 	api := &fakeCloud{interval: 5, polls: []pollAnswer{approved}}
 	srv := serveCloud(t, api)
 
-	stdout, stderr, code := runCLI(t, "login", "--debug", "--cloud-url", strings.ToUpper(srv.URL[:8])+srv.URL[8:]+"/")
+	stdout, stderr, code := runCLI(t, "login", "--debug", "--login-server", strings.ToUpper(srv.URL[:8])+srv.URL[8:]+"/")
 	require.Equal(t, 0, code, stderr)
 	require.Empty(t, stderr)
 	require.Equal(t, "To log in, open "+srv.URL+"/activate and enter:\n\n    ABCD-2345\n\nLogged in as owner. No SSH key was found on this computer, so none was added: create one with ssh-keygen, then run upterm login again.\nPlain ssh was not set up: upterm asks before it trusts a relay, and there is no terminal to ask in. Run upterm login in a terminal to set it up.\nHost a session with:  upterm host --as NAME\n", stdout)
@@ -200,10 +200,10 @@ func TestLoginExplainsSignInNotSetUp(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	useCloudTransport(t, srv.Client().Transport)
-	stdout, stderr, code := runCLI(t, "login", "--cloud-url", srv.URL+"/")
+	stdout, stderr, code := runCLI(t, "login", "--login-server", srv.URL+"/")
 	require.Equal(t, 1, code)
 	require.Empty(t, stdout)
-	require.Equal(t, "upterm: This service's GitHub sign-in is not set up yet. Open "+srv.URL+"/setup to finish, then run upterm login --cloud-url "+srv.URL+" again.\n", stderr)
+	require.Equal(t, "upterm: This service's GitHub sign-in is not set up yet. Open "+srv.URL+"/setup to finish, then run upterm login --login-server "+srv.URL+" again.\n", stderr)
 }
 
 func TestLoginNeedsAnHTTPSCloudURL(t *testing.T) {
@@ -212,26 +212,36 @@ func TestLoginNeedsAnHTTPSCloudURL(t *testing.T) {
 		t.Error("a request was sent")
 		return nil, errors.New("refused")
 	}))
+	_, stderr, code := runCLI(t, "logout")
+	require.Equal(t, 1, code)
+	require.Equal(t, "upterm: Not logged in to https://cloud.upterm.dev.\n", stderr)
 	for _, cmd := range []string{"login", "logout"} {
-		_, stderr, code := runCLI(t, cmd)
-		require.Equal(t, 1, code, cmd)
-		require.Equal(t, "upterm: No Upterm Cloud service is set. Run upterm login --cloud-url URL.\n", stderr, cmd)
-
 		for _, bad := range []string{"http://cloud.example", "https://user:secret@cloud.example", "https://cloud.example/v1?token=secret"} {
-			_, stderr, code = runCLI(t, cmd, "--cloud-url", bad)
+			_, stderr, code = runCLI(t, cmd, "--login-server", bad)
 			require.Equal(t, 1, code, bad)
-			require.Equal(t, "upterm: --cloud-url: the Upterm Cloud service must be an HTTPS origin without credentials, path, query or fragment\n", stderr, bad)
+			require.Equal(t, "upterm: --login-server: the login server must be an HTTPS origin without credentials, path, query or fragment\n", stderr, bad)
 		}
 	}
+}
+
+func TestTheOldFlagIsUnknown(t *testing.T) {
+	isolateCloud(t, "")
+	useCloudTransport(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("a request was sent")
+		return nil, errors.New("refused")
+	}))
+	_, stderr, code := runCLI(t, "login", "--cloud-url", testCloudURL)
+	require.Equal(t, 1, code)
+	require.Contains(t, stderr, "unknown flag: --cloud-url")
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// --cloud-url is a setting like --server, not a choice for one run: env and
+// --login-server is a setting like --server, not a choice for one run: env and
 // config supply it, and the command line wins over both. In config it is the
-// Cloud extension's, as upterm host's --cloud-url is.
+// Cloud extension's, as upterm host's --login-server is.
 func TestCloudURLComesFromEnvOrConfig(t *testing.T) {
 	for _, source := range []string{"env", "config", "flag over env"} {
 		t.Run(source, func(t *testing.T) {
@@ -242,12 +252,12 @@ func TestCloudURLComesFromEnvOrConfig(t *testing.T) {
 			args := []string{"logout"}
 			switch source {
 			case "env":
-				t.Setenv("UPTERM_CLOUD_URL", srv.URL)
+				t.Setenv("UPTERM_LOGIN_SERVER", srv.URL)
 			case "config":
-				withConfig(t, "extensions:\n  cloud:\n    cloud-url: "+srv.URL+"\n")
+				withConfig(t, "extensions:\n  cloud:\n    login-server: "+srv.URL+"\n")
 			case "flag over env":
-				t.Setenv("UPTERM_CLOUD_URL", "https://unused.example")
-				args = append(args, "--cloud-url", srv.URL)
+				t.Setenv("UPTERM_LOGIN_SERVER", "https://unused.example")
+				args = append(args, "--login-server", srv.URL)
 			}
 			stdout, stderr, code := runCLI(t, args...)
 			require.Equal(t, 0, code, stderr)
@@ -257,17 +267,17 @@ func TestCloudURLComesFromEnvOrConfig(t *testing.T) {
 	}
 }
 
-// --cloud-url is one setting of upterm login and upterm host, as it is of
-// logout: each takes it from UPTERM_CLOUD_URL and from the Cloud extension's
+// --login-server is one setting of upterm login and upterm host, as it is of
+// logout: each takes it from UPTERM_LOGIN_SERVER and from the Cloud extension's
 // entry in config.yaml, upterm host handing it to the session's process, and
-// a top-level cloud-url key is no setting of either, but an unknown key.
+// a top-level login-server key is no setting of either, but an unknown key.
 func TestCloudURLIsOneSetting(t *testing.T) {
 	for _, source := range []struct {
 		name, config string
 		env          []string
 	}{
-		{name: "env", env: []string{"UPTERM_CLOUD_URL=" + testCloudURL}},
-		{name: "config", config: "extensions:\n  cloud:\n    cloud-url: " + testCloudURL + "\n"},
+		{name: "env", env: []string{"UPTERM_LOGIN_SERVER=" + testCloudURL}},
+		{name: "config", config: "extensions:\n  cloud:\n    login-server: " + testCloudURL + "\n"},
 	} {
 		t.Run("login from "+source.name, func(t *testing.T) {
 			isolateCloud(t, source.config)
@@ -295,10 +305,10 @@ func TestCloudURLIsOneSetting(t *testing.T) {
 	}
 
 	unknown := func() string {
-		return "upterm: unknown config key \"cloud-url\" in " + utils.UptermConfigFilePath() + "; remove it or correct the spelling\n"
+		return "upterm: unknown config key \"login-server\" in " + utils.UptermConfigFilePath() + "; remove it or correct the spelling\n"
 	}
 	t.Run("a top-level key for login", func(t *testing.T) {
-		isolateCloud(t, "cloud-url: "+testCloudURL+"\n")
+		isolateCloud(t, "login-server: "+testCloudURL+"\n")
 		useCloudTransport(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
 			t.Error("a request was sent")
 			return nil, errors.New("refused")
@@ -309,7 +319,7 @@ func TestCloudURLIsOneSetting(t *testing.T) {
 		require.Equal(t, unknown(), stderr)
 	})
 	t.Run("a top-level key for host", func(t *testing.T) {
-		isolateCloud(t, "cloud-url: "+testCloudURL+"\n")
+		isolateCloud(t, "login-server: "+testCloudURL+"\n")
 		stdout, stderr, code := runBuilt(t, uptermBinary(t), nil, "host", "--as", "work", "--detach", "--accept", "--", "true")
 		require.Equal(t, 1, code)
 		require.Empty(t, stdout)
@@ -330,7 +340,7 @@ func TestLogoutKeepsExistingRun(t *testing.T) {
 		stderr  string
 	}{
 		{name: "confirmed", status: http.StatusNoContent, removed: true, stdout: "Logged out of ORIGIN.\n"},
-		{name: "unknown credential", status: http.StatusUnauthorized, removed: true, stdout: "Upterm Cloud did not recognize the CLI login for ORIGIN; removed it.\n"},
+		{name: "unknown credential", status: http.StatusUnauthorized, removed: true, stdout: "Upterm did not recognize the login for ORIGIN; removed it.\n"},
 		{name: "unavailable", status: http.StatusServiceUnavailable, stderr: unconfirmed},
 		{name: "rate limited", status: http.StatusTooManyRequests, stderr: unconfirmed},
 		{name: "server error", status: http.StatusInternalServerError, stderr: unconfirmed},
@@ -352,7 +362,7 @@ func TestLogoutKeepsExistingRun(t *testing.T) {
 				srv.Close()
 			}
 
-			stdout, stderr, code := runCLI(t, "logout", "--cloud-url", srv.URL)
+			stdout, stderr, code := runCLI(t, "logout", "--login-server", srv.URL)
 			require.Equal(t, strings.ReplaceAll(tc.stdout, "ORIGIN", srv.URL), stdout)
 			require.Equal(t, tc.stderr, stderr)
 			require.Equal(t, map[bool]int{true: 0, false: 1}[tc.removed], code)
@@ -386,7 +396,7 @@ func TestLogoutWithoutASavedLogin(t *testing.T) {
 	isolateCloud(t, "")
 	api := &fakeCloud{logout: http.StatusNoContent}
 	srv := serveCloud(t, api)
-	stdout, stderr, code := runCLI(t, "logout", "--cloud-url", srv.URL)
+	stdout, stderr, code := runCLI(t, "logout", "--login-server", srv.URL)
 	require.Equal(t, 1, code)
 	require.Empty(t, stdout)
 	require.Equal(t, "upterm: Not logged in to "+srv.URL+".\n", stderr)
@@ -437,7 +447,7 @@ func TestLoginDoesNotChangeHostDefaults(t *testing.T) {
 
 	api := &fakeCloud{interval: 5, polls: []pollAnswer{approved}}
 	srv := serveCloud(t, api)
-	_, stderr, code := runCLI(t, "login", "--cloud-url", srv.URL)
+	_, stderr, code := runCLI(t, "login", "--login-server", srv.URL)
 	require.Equal(t, 0, code, stderr)
 
 	afterValues, afterSupplied := hostSettings(t)
@@ -476,7 +486,7 @@ func TestLoginPollIntervalBoundary(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				api := &fakeCloud{origin: testCloudURL, interval: tc.advertised, polls: []pollAnswer{pending, approved}}
 				useCloudTransport(t, api)
-				done := startCLI(t, "login", "--cloud-url", testCloudURL)
+				done := startCLI(t, "login", "--login-server", testCloudURL)
 				synctest.Wait()
 				require.Equal(t, 1, api.count("/v1/logins"))
 				require.Zero(t, api.count(pollPath), "polled before an interval passed")
@@ -525,7 +535,7 @@ func TestCLIRequestDeadlineBoundary(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				held := &heldTransport{arrived: make(chan *http.Request, 1), answer: make(chan *http.Response)}
 				useCloudTransport(t, held)
-				done := startCLI(t, "logout", "--cloud-url", testCloudURL)
+				done := startCLI(t, "logout", "--login-server", testCloudURL)
 				synctest.Wait()
 				var req *http.Request
 				select {
@@ -566,17 +576,17 @@ func TestLoginEndsWhenRefused(t *testing.T) {
 		status int
 		stderr string
 	}{
-		{http.StatusForbidden, "upterm: Upterm Cloud login was denied.\n"},
-		{http.StatusGone, "upterm: The login code expired. Run upterm login --cloud-url " + testCloudURL + " again.\n"},
-		{http.StatusUnauthorized, "upterm: Upterm Cloud did not accept this login. Run upterm login --cloud-url " + testCloudURL + " again.\n"},
-		{http.StatusBadRequest, "upterm: Upterm Cloud refused the login (HTTP 400).\n"},
+		{http.StatusForbidden, "upterm: The login was denied.\n"},
+		{http.StatusGone, "upterm: The login code expired. Run upterm login --login-server " + testCloudURL + " again.\n"},
+		{http.StatusUnauthorized, "upterm: Upterm did not accept this login. Run upterm login --login-server " + testCloudURL + " again.\n"},
+		{http.StatusBadRequest, "upterm: Upterm refused the login (HTTP 400).\n"},
 	} {
 		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
 			isolateCloud(t, "")
 			synctest.Test(t, func(t *testing.T) {
 				api := &fakeCloud{origin: testCloudURL, interval: 5, polls: []pollAnswer{{status: tc.status}}}
 				useCloudTransport(t, api)
-				done := startCLI(t, "login", "--cloud-url", testCloudURL)
+				done := startCLI(t, "login", "--login-server", testCloudURL)
 				time.Sleep(5 * time.Second)
 				res := <-done
 				require.Equal(t, 1, res.code)
@@ -596,7 +606,7 @@ func TestLoginStopsPollingAtExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		api := &fakeCloud{origin: testCloudURL, interval: 5, expiresIn: 12 * time.Second, polls: []pollAnswer{pending}}
 		useCloudTransport(t, api)
-		done := startCLI(t, "login", "--cloud-url", testCloudURL)
+		done := startCLI(t, "login", "--login-server", testCloudURL)
 		time.Sleep(12*time.Second - time.Nanosecond)
 		synctest.Wait()
 		require.Equal(t, 2, api.count(pollPath))
@@ -609,7 +619,7 @@ func TestLoginStopsPollingAtExpiry(t *testing.T) {
 		synctest.Wait()
 		res := <-done
 		require.Equal(t, 1, res.code)
-		require.Equal(t, "upterm: The login code expired. Run upterm login --cloud-url "+testCloudURL+" again.\n", res.stderr)
+		require.Equal(t, "upterm: The login code expired. Run upterm login --login-server "+testCloudURL+" again.\n", res.stderr)
 		require.Equal(t, 2, api.count(pollPath))
 	})
 }
@@ -621,7 +631,7 @@ func TestLoginPollsAgainAfterATransientFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		api := &fakeCloud{origin: testCloudURL, interval: 5, polls: []pollAnswer{{drop: true}, {status: http.StatusServiceUnavailable}, {status: http.StatusTooManyRequests}, pending, approved}}
 		useCloudTransport(t, api)
-		done := startCLI(t, "login", "--cloud-url", testCloudURL)
+		done := startCLI(t, "login", "--login-server", testCloudURL)
 		res := <-done
 		require.Equal(t, 0, res.code, res.stderr)
 		require.Empty(t, res.stderr)
@@ -646,7 +656,7 @@ func TestLoginAndLogoutEndWithTheirExitStatuses(t *testing.T) {
 	root := command.RootWith(Extension())
 	for path, want := range map[string]string{
 		"login":  "Exit status: 0 once the login is saved; 1 when it is denied, its code expires, it can't be saved, or for a usage or configuration error.",
-		"logout": "Exit status: 0 once the CLI login is removed; 1 when there is none, when Upterm Cloud can't confirm the logout, or for a usage or configuration error.",
+		"logout": "Exit status: 0 once the login is removed; 1 when there is none, when the service can't confirm the logout, or for a usage or configuration error.",
 	} {
 		c, _, err := root.Find([]string{path})
 		require.NoError(t, err, path)

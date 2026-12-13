@@ -36,28 +36,18 @@ func (v *serviceFlagValue) Set(value string) error {
 // EmptyEnvIsSet keeps an explicitly empty service above config and current.
 func (*serviceFlagValue) EmptyEnvIsSet() bool { return true }
 
-func remoteSessions(cloudURL *pflag.Flag) func(context.Context, io.Writer) ([]command.RemoteSession, error) {
-	value := &serviceFlagValue{Value: cloudURL.Value}
-	cloudURL.Value = value
+func remoteSessions(loginServer *pflag.Flag) func(context.Context, io.Writer) ([]command.RemoteSession, error) {
+	value := &serviceFlagValue{Value: loginServer.Value}
+	loginServer.Value = value
 	return func(ctx context.Context, warnings io.Writer) ([]command.RemoteSession, error) {
 		origin, api, err := chosenService(value.String(), value.supplied)
-		notLoggedIn := func() error {
-			retry := "upterm login --cloud-url URL"
-			if origin != "" {
-				retry = hint("upterm login", "", origin)
-			}
-			return cloudMessage("Not logged in, so the sessions on your other computers are not listed. Run " + retry + ".")
-		}
-		if errors.Is(err, errNoService) {
-			return nil, notLoggedIn()
-		}
 		if err != nil {
 			return nil, err
 		}
-		unavailable := cloudMessage("The sessions on your other computers could not be listed: Upterm Cloud is unavailable or refused.")
+		unavailable := cloudMessage("The sessions on your other computers could not be listed: Upterm is unavailable or refused.")
 		p, err := credential.New(utils.UptermStateDir()).Load(origin)
 		if errors.Is(err, credential.ErrNotFound) {
-			return nil, notLoggedIn()
+			return nil, cloudMessage("Not logged in, so the sessions on your other computers are not listed. Run " + hint("upterm login", "", origin) + ".")
 		}
 		if err != nil {
 			return nil, unavailable
@@ -70,7 +60,7 @@ func remoteSessions(cloudURL *pflag.Flag) func(context.Context, io.Writer) ([]co
 			if err != nil {
 				var apiErr *client.APIError
 				if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized {
-					return nil, cloudMessage("Upterm Cloud did not accept the CLI login for " + origin + ", so the sessions on your other computers are not listed. Run " + hint("upterm login", "", origin) + " again.")
+					return nil, cloudMessage("Upterm did not accept the login for " + origin + ", so the sessions on your other computers are not listed. Run " + hint("upterm login", "", origin) + " again.")
 				}
 				return nil, unavailable
 			}
@@ -80,7 +70,7 @@ func remoteSessions(cloudURL *pflag.Flag) func(context.Context, io.Writer) ([]co
 			}
 			for _, s := range page.Sessions {
 				_, name, _ := strings.Cut(s.CanonicalAddress, "+")
-				rows = append(rows, command.RemoteSession{Name: name, Status: s.Phase, Address: s.CanonicalAddress, Command: s.CommandLabel, Relay: relay, Computer: s.LoginLabel, Authority: "Upterm Cloud", Service: origin, Account: p.AccountID, Login: s.LoginID, SessionID: s.SessionID})
+				rows = append(rows, command.RemoteSession{Name: name, Status: s.Phase, Address: s.CanonicalAddress, Command: s.CommandLabel, Relay: relay, Computer: s.LoginLabel, Authority: "Upterm", Service: origin, Account: p.AccountID, Login: s.LoginID, SessionID: s.SessionID})
 			}
 			if page.Next == "" {
 				break

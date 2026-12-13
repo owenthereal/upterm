@@ -69,13 +69,13 @@ With --detach nothing is attached: the session starts in the background, and
 upterm prints how to reach it. It still asks before starting it, on this
 terminal; with no terminal to ask in, --detach needs --accept.
 
-Use --as NAME to host at your account's session address on Upterm Cloud after
-running upterm login. Upterm Cloud is an optional managed service in preview,
-and its flags may change. Hosting on Upterm Cloud cannot be combined with
---server, --known-hosts, --skip-host-key-check, --proxy, --authorized-keys,
---authorized-user or a per-service user flag on the command line. Values for
-those settings in the environment or configuration are ignored with a notice
-for that run.
+Use --as NAME to host at your Upterm account's session address after running
+upterm login. --login-server names the service that holds your account. It is
+not the relay: --server names the relay for sessions without an account.
+Hosting with --as cannot be combined with --server, --known-hosts,
+--skip-host-key-check, --proxy, --authorized-keys, --authorized-user or a
+per-service user flag on the command line. Values for those settings in the
+environment or configuration are ignored with a notice for that run.
 
 Exit status: the command's own status when it exits; 1 when upterm fails, or
 the session is stopped or ends by a signal (whatever the command returns
@@ -132,7 +132,7 @@ upterm host [flags] [-- COMMAND [ARGS...]]
   # VS Code (Remote-SSH), which runs its server and forwards to its port:
   upterm host --detach --accept --authorized-user github:alice --allow-exec --allow-forwarding=loopback
 
-  # Host a Cloud session at the session address USERNAME+work.
+  # Host a session at your session address USERNAME+work.
   upterm host --as work
 ```
 
@@ -143,10 +143,9 @@ upterm host [flags] [-- COMMAND [ARGS...]]
       --allow-exec[=true|false]            Let guests run commands (ssh SESSION CMD, VS Code, herdr --remote) without approval. Each runs as you, and its stdin can carry further code.
       --allow-forwarding loopback|any      Let guests forward ports (ssh -L) without approval: loopback, to this machine's literal 127.0.0.0/8 and ::1 addresses; any, to anything this machine can reach.
       --allow-sftp[=true|false]            Let guests transfer files (scp, sftp) without approval, with your access; downloads only with --read-only.
-      --as string                          Host on Upterm Cloud as NAME, at your session address USERNAME+NAME, where only you can join it.
+      --as string                          Host as NAME at USERNAME+NAME on your Upterm account, where only you can join.
       --authorized-keys string             An authorized_keys file: only guests with a key it lists, or that --authorized-user names, can join.
       --authorized-user strings            Let a user join with the public keys a code-hosting service lists for them, fetched through --proxy when it is set. Repeatable. Providers: github, gitlab, codeberg, srht (host optional), gitea, forgejo (host required). Examples: github:alice, github:bob@ghe.example.com, gitea:carol@git.example.com, https://git.example.com/dave
-      --cloud-url string                   Use this HTTPS origin for Upterm Cloud, such as https://cloud.example. Otherwise use the configured or remembered service.
       --detach[=true|false]                Start the session in the background and exit once it is running. On a terminal, upterm asks before starting it, as it does without --detach; with no terminal to ask in, pass --accept. Attach a terminal later with 'upterm attach NAME'; stop it with 'upterm session stop NAME'.
       --escape-char string                 The character that starts upterm's keys at the start of a line, or 'none' to turn them off. (default "~")
   -f, --force-command string               Run this host-chosen command for guest shell and exec requests, with a private PTY when requested and pipes otherwise. --no-exec and --read-only still deny explicit exec. Mutually exclusive with --login-command.
@@ -156,6 +155,7 @@ upterm host [flags] [-- COMMAND [ARGS...]]
       --join-timeout duration              End the session if no guest has joined within this long (e.g. 10m). 0 waits forever. A guest who joins disarms it permanently, so a guest who joins and then leaves does not re-arm it. Change it later with 'upterm session set NAME --join-timeout'.
       --known-hosts string                 Known keys of relays. An unknown relay key is shown for confirmation, as ssh does. (default "~/.ssh/known_hosts")
       --login-command string               Run this host-chosen command for guest shell requests, without exec approval. Mutually exclusive with --force-command; explicit guest exec still needs approval.
+      --login-server string                Base URL of the Upterm login server (default https://cloud.upterm.dev)
       --name string                        Name the session, for upterm attach and the session commands to find it by. Defaults to the command's name and four hex digits, e.g. bash-1f3a.
       --no-exec[=true|false]               Deny explicit guest exec requests, including forced exec. Host-chosen login and forced shell commands still run.
       --no-forwarding[=true|false]         Deny guest TCP forwarding, including pregranted and approved destinations.
@@ -180,4 +180,4 @@ upterm host [flags] [-- COMMAND [ARGS...]]
 
 * [upterm](upterm.md)	 - Instant Terminal Sharing
 
-###### Auto generated by spf13/cobra on 11-Dec-2026
+###### Auto generated by spf13/cobra on 12-Dec-2026

@@ -162,7 +162,7 @@ func refreshRelayTrust(ctx context.Context, c *client.Client, origin string, ask
 	cancel()
 	if err != nil {
 		if ask == nil {
-			command.Logger(ctx).Warn("could not fetch the Upterm Cloud relay's host keys", "service", origin, "error", err)
+			command.Logger(ctx).Warn("could not fetch the relay's host keys", "service", origin, "error", err)
 			return relayReport{}
 		}
 		return relayReport{warnings: []string{"Could not fetch " + origin + "'s relay keys, so plain ssh was not set up. Run " + hint("upterm login", "", origin) + " again to retry."}}
@@ -268,7 +268,7 @@ func applyRelayKeys(ctx context.Context, store *credential.Store, file, origin s
 	}
 	report := relayReport{}
 	if authorize && changed {
-		report.said = append(report.said, loginKeyDisplay(fmt.Sprintf("Added the relay's host keys to %s. Plain ssh to %s will not ask about them; upterm refreshes them whenever you use Upterm Cloud.", file, a.Host)))
+		report.said = append(report.said, loginKeyDisplay(fmt.Sprintf("Added the relay's host keys to %s. Plain ssh to %s will not ask about them; upterm refreshes them whenever you use your Upterm account.", file, a.Host)))
 	}
 	for _, stray := range hostkeys.Stray(hostkeys.SearchFiles(), a, keys) {
 		var warning string

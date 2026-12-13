@@ -13,42 +13,42 @@ import (
 //   - upterm login, logout and whoami;
 //   - upterm host --as, per run, which hosts the session as that
 //     session address, placed by a Broker in the session's process;
-//   - --cloud-url, the service, a setting of upterm host and the Cloud commands
-//     alike, which config.yaml holds in the extension's entry.
+//   - --login-server, the service, a setting of upterm host and the Cloud
+//     commands alike, which config.yaml holds in the extension's entry.
 func Extension() *command.Extension {
 	flags := pflag.NewFlagSet("cloud", pflag.ContinueOnError)
-	flags.String(asFlag, "", "Host on Upterm Cloud as NAME, at your session address USERNAME+NAME, where only you can join it.")
-	flags.String(cloudURLFlag, "", cloudURLHelp)
+	flags.String(asFlag, "", "Host as NAME at USERNAME+NAME on your Upterm account, where only you can join.")
+	flags.String(loginServerFlag, "", loginServerHelp)
 	// One flag, on upterm host and the Cloud commands: whichever runs, its
 	// value comes from the same variable and the same config key.
-	cloudURL := flags.Lookup(cloudURLFlag)
+	loginServer := flags.Lookup(loginServerFlag)
 	return &command.Extension{
 		Name: "cloud",
 		Help: command.ExtensionHelp{
-			Commands:  "Upterm Cloud (optional, preview)",
+			Commands:  "Upterm account (optional)",
 			Note:      "Hosting and joining sessions need no account.",
-			HostFlags: "Upterm Cloud",
-			HostExample: `  # Host a Cloud session at the session address USERNAME+work.
+			HostFlags: "Upterm account",
+			HostExample: `  # Host a session at your session address USERNAME+work.
   upterm host --as work`,
-			HostLong: `Use --as NAME to host at your account's session address on Upterm Cloud after
-running upterm login. Upterm Cloud is an optional managed service in preview,
-and its flags may change. Hosting on Upterm Cloud cannot be combined with
---server, --known-hosts, --skip-host-key-check, --proxy, --authorized-keys,
---authorized-user or a per-service user flag on the command line. Values for
-those settings in the environment or configuration are ignored with a notice
-for that run.`,
+			HostLong: `Use --as NAME to host at your Upterm account's session address after running
+upterm login. --login-server names the service that holds your account. It is
+not the relay: --server names the relay for sessions without an account.
+Hosting with --as cannot be combined with --server, --known-hosts,
+--skip-host-key-check, --proxy, --authorized-keys, --authorized-user or a
+per-service user flag on the command line. Values for those settings in the
+environment or configuration are ignored with a notice for that run.`,
 		},
 		Commands: func() []*cobra.Command {
-			return []*cobra.Command{loginCmd(cloudURL), logoutCmd(cloudURL), whoamiCmd(cloudURL)}
+			return []*cobra.Command{loginCmd(loginServer), logoutCmd(loginServer), whoamiCmd(loginServer)}
 		},
 		HostFlags: []command.HostFlag{
 			// One run's choice, not standing configuration: only a command
 			// line that asks for Upterm Cloud gets it.
 			{Flag: flags.Lookup(asFlag), PerRun: true},
-			{Flag: cloudURL},
+			{Flag: loginServer},
 		},
-		RemoteSessions:   remoteSessions(cloudURL),
-		SessionListFlags: []*pflag.Flag{cloudURL},
+		RemoteSessions:   remoteSessions(loginServer),
+		SessionListFlags: []*pflag.Flag{loginServer},
 		Prepare:          prepare,
 		Broker:           newBroker,
 	}
