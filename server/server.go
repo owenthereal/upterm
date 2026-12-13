@@ -829,6 +829,7 @@ func (s *Server) ServeListeners(ctx context.Context, ls Listeners) error {
 			s.cancel()
 		})
 	}
+	usage := newUsageMetrics(s.MetricsProvider)
 	{
 		cd := sidewayConnDialer{
 			NodeAddr:            s.NodeAddr,
@@ -844,6 +845,7 @@ func (s *Server) ServeListeners(ctx context.Context, ls Listeners) error {
 		var instruments *routingInstruments
 		if ls.SSH != nil {
 			instruments = newSSHRoutingInstruments(s.MetricsProvider)
+			instruments.usage = usage
 		}
 		// The SSH listener establishes an entry point only once an internal
 		// listener takes everything else off it.
@@ -937,6 +939,7 @@ func (s *Server) ServeListeners(ctx context.Context, ls Listeners) error {
 				cd = d
 			}
 			ws := &webSocketProxy{
+				usage:          usage,
 				ConnDialer:     cd,
 				SessionManager: s.SessionManager,
 				Logger:         s.Logger.With("component", "ws-proxy"),

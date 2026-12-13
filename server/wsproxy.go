@@ -21,6 +21,7 @@ import (
 )
 
 type webSocketProxy struct {
+	usage          *usageMetrics
 	ConnDialer     connDialer
 	SessionManager *SessionManager
 	Logger         *slog.Logger
@@ -81,6 +82,7 @@ func (s *webSocketProxy) Serve(ln net.Listener) error {
 	}
 	s.srv = &http.Server{
 		Handler: webHandler(&wsHandler{
+			usage:          s.usage,
 			ConnDialer:     s.ConnDialer,
 			SessionManager: s.SessionManager,
 			Logger:         s.Logger,
@@ -117,6 +119,7 @@ var upgrader = websocket.Upgrader{
 }
 
 type wsHandler struct {
+	usage          *usageMetrics
 	ConnDialer     connDialer
 	SessionManager *SessionManager
 	Logger         *slog.Logger
@@ -127,19 +130,28 @@ type wsHandler struct {
 // * Authorization
 // * Upterm-Client-Version
 func (h *wsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var leg *usageLeg
+	if websocket.IsWebSocketUpgrade(r) {
+		leg = h.usage.beginLeg("websocket", "public", time.Now())
+		defer func() { leg.finish("", time.Now()) }()
+	}
+
 	// A denied source is told only that it is forbidden.
 	if h.deny.denied(r.RemoteAddr) {
+		leg.outcome("accept", "refused")
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 	clientVersion := r.Header.Get(upterm.HeaderUptermClientVersion)
 	if clientVersion == "" {
+		leg.outcome("accept", "header")
 		h.httpError(w, fmt.Errorf("missing upterm client version"))
 		return
 	}
 
 	user, pass, ok := r.BasicAuth()
 	if !ok {
+		leg.outcome("accept", "header")
 		h.httpError(w, fmt.Errorf("basic auth failed"))
 		return
 	}
@@ -149,12 +161,16 @@ func (h *wsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		sshUser = user + ":" + pass
 	}
 
+	leg.stage("upgrade")
 	wsc, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
+		leg.outcome("upgrade", "error")
 		h.httpError(w, fmt.Errorf("ws upgrade failed"))
 		return
 	}
-	wsconn := ws.WrapWSConn(wsc)
+	wsconn := leg.wrap(ws.WrapWSConn(wsc))
+	leg.stage("upstream")
+	recovered := false
 	defer func() {
 		_ = wsconn.Close()
 	}()
@@ -179,9 +195,11 @@ func (h *wsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// decodes the user itself, so sshUser only stands in for the
 			// session ID, in logs.
 			if id = h.sshProxyHandOff(sshUser); id == nil {
+				leg.outcome("upstream", "resolution")
 				h.wsError(wsc, err, "error resolving SSH user")
 				return
 			}
+			recovered = true
 			// A session that isn't stored, or a user that names none, is the
 			// guest's to put right, and the SSH proxy tells it how, so it is a
 			// warning. A store that couldn't answer is an error.
@@ -217,13 +235,19 @@ func (h *wsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if handOff := h.sshProxyHandOff(id.Id); handOff != nil {
 			h.Logger.Warn("error dialing the session's node", "error", err, "node", id.NodeAddr)
 			conn, err = h.ConnDialer.Dial(handOff)
+			recovered = err == nil
 		}
 	}
 	if err != nil {
+		leg.outcome("upstream", "dial")
 		h.wsError(wsc, err, "error dialing")
 		return
 	}
 
+	leg.stage("forward")
+	if recovered {
+		leg.outcome("forward", "recovered")
+	}
 	var o sync.Once
 	cl := func() {
 		_ = wsconn.Close()
@@ -258,6 +282,7 @@ func (h *wsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.Logger.Debug("websocket closed", "error", err)
 			return
 		}
+		leg.outcome("forward", "error")
 		h.wsError(wsc, err, "error piping")
 	}
 }

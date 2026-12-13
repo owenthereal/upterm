@@ -1,0 +1,574 @@
+package server
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/owenthereal/upterm/routing"
+	"github.com/owenthereal/upterm/upterm"
+	"github.com/pires/go-proxyproto"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ssh"
+)
+
+func usageValue(t *testing.T, reg *prometheus.Registry, name string, labels map[string]string) float64 {
+	t.Helper()
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	var value float64
+	for _, f := range families {
+		if f.GetName() != "test_server_usage_"+name {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			matches := true
+			for k, v := range labels {
+				found := false
+				for _, l := range m.GetLabel() {
+					if l.GetName() == k && l.GetValue() == v {
+						found = true
+					}
+				}
+				matches = matches && found
+			}
+			if matches {
+				value += m.GetCounter().GetValue() + m.GetGauge().GetValue() + float64(m.GetHistogram().GetSampleCount())
+			}
+		}
+	}
+	return value
+}
+
+func usageEndings(t *testing.T, reg *prometheus.Registry) []string {
+	t.Helper()
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	var endings []string
+	for _, f := range families {
+		if f.GetName() != "test_server_usage_connection_ends_total" {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			var stage, reason string
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "stage" {
+					stage = l.GetValue()
+				}
+				if l.GetName() == "reason" {
+					reason = l.GetValue()
+				}
+			}
+			for n := 0; n < int(m.GetCounter().GetValue()); n++ {
+				endings = append(endings, stage+"/"+reason)
+			}
+		}
+	}
+	sort.Slice(endings, func(i, j int) bool {
+		rank := map[string]int{"accept": 0, "handshake": 1, "admission": 2, "upstream": 3, "forward": 4}
+		return rank[strings.Split(endings[i], "/")[0]] < rank[strings.Split(endings[j], "/")[0]]
+	})
+	return endings
+}
+
+func awaitUsageEnds(t *testing.T, reg *prometheus.Registry, count float64) {
+	t.Helper()
+	require.Eventually(t, func() bool { return usageValue(t, reg, "connection_ends_total", nil) == count }, 3*time.Second, time.Millisecond)
+}
+
+func TestUsageTransportSSH(t *testing.T) {
+	upstream, peers := stockTestUpstream(t, false, TestPrivateKeyContent)
+	ln := listenLoopback(t)
+	_, addr, reg, signer := stockTestProxyOn(t, RequireProxyV2(ln), 2*time.Second, &stockTestDialer{addr: upstream})
+	// A validly parsed but disallowed header is detected lazily at the first SSH I/O.
+	bad, err := net.Dial("tcp", addr)
+	require.NoError(t, err)
+	_, err = io.WriteString(bad, "PROXY TCP4 203.0.113.7 127.0.0.1 4711 2222\r\n")
+	require.NoError(t, err)
+	_, err = bad.Read(make([]byte, 1))
+	require.Error(t, err)
+	_ = bad.Close()
+	awaitUsageEnds(t, reg, 1)
+	raw, err := net.Dial("tcp", addr)
+	require.NoError(t, err)
+	writeStrictHeader(t, raw)
+	// A valid PROXY header followed by EOF is a handshake EOF, never a header fault.
+	_, err = raw.Read(make([]byte, 256))
+	require.NoError(t, err)
+	_ = raw.Close()
+	awaitUsageEnds(t, reg, 2)
+	raw, err = net.Dial("tcp", addr)
+	require.NoError(t, err)
+	writeStrictHeader(t, raw)
+	cc, ch, rq, err := ssh.NewClientConn(raw, addr, &ssh.ClientConfig{User: "session", ClientVersion: upterm.HostSSHClientVersion, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: ssh.InsecureIgnoreHostKey()})
+	require.NoError(t, err)
+	client := ssh.NewClient(cc, ch, rq)
+	select {
+	case <-peers:
+	case <-time.After(time.Second):
+		t.Fatal("no upstream")
+	}
+	ok, _, err := client.SendRequest("usage-test", true, []byte("payload"))
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, client.Close())
+	awaitUsageEnds(t, reg, 3)
+	endings := usageEndings(t, reg)
+	require.Equal(t, []string{"accept/header", "handshake/eof", "forward/normal"}, endings)
+	sharedNativeBytes := usageValue(t, reg, "transport_bytes_total", map[string]string{"boundary": "public"})
+	require.Zero(t, sharedNativeBytes)
+	require.Zero(t, usageValue(t, reg, "transport_bytes_total", map[string]string{"boundary": "internal"}))
+	require.Equal(t, float64(1), usageValue(t, reg, "auth_seconds", nil))
+	require.Zero(t, usageValue(t, reg, "connections_active", nil))
+}
+
+func TestUsageTransportStreamBytes(t *testing.T) {
+	p, reg := newTestMetrics(t)
+	leg := newUsageMetrics(p).beginLeg("ssh", "unresolved", time.Now())
+	raw, peer := net.Pipe()
+	defer raw.Close()
+	defer peer.Close()
+	// Run the same lazy PROXY layer as the public listener.
+	framed := proxyproto.NewConn(raw, proxyproto.WithPolicy(proxyproto.REQUIRE))
+	conn := leg.wrap(framed)
+	sent := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(peer, "PROXY TCP4 203.0.113.7 127.0.0.1 4711 2222\r\nhello")
+		sent <- err
+	}()
+	b := make([]byte, 5)
+	_, err := io.ReadFull(conn, b)
+	require.NoError(t, err)
+	require.Equal(t, "hello", string(b))
+	require.NoError(t, <-sent)
+	streamBytes := float64(5)
+	observedBytes := usageValue(t, reg, "transport_bytes_total", map[string]string{"direction": "read"})
+	require.Equal(t, streamBytes, observedBytes) // exclude PROXY preface
+	leg.finish("normal", time.Now())
+	leg.finish("error", time.Now())
+	require.Equal(t, float64(1), usageValue(t, reg, "connection_ends_total", nil))
+	require.Zero(t, usageValue(t, reg, "connections_active", nil))
+}
+
+// The listener returns a socket only after Shutdown has cancelled routing.
+type usageShutdownListener struct {
+	net.Listener
+	entered chan struct{}
+	release chan struct{}
+	conn    net.Conn
+	once    sync.Once
+}
+
+func (l *usageShutdownListener) Accept() (net.Conn, error) {
+	close(l.entered)
+	<-l.release
+	return l.conn, nil
+}
+func (l *usageShutdownListener) Close() error { l.once.Do(func() { close(l.release) }); return nil }
+func TestUsageTransportAcceptShutdown(t *testing.T) {
+	p, reg := newTestMetrics(t)
+	a, b := net.Pipe()
+	defer b.Close()
+	ln := &usageShutdownListener{Listener: listenLoopback(t), entered: make(chan struct{}), release: make(chan struct{}), conn: a}
+	route := &SSHRouting{MetricsProvider: p}
+	done := make(chan error, 1)
+	go func() { done <- route.Serve(ln) }()
+	<-ln.entered
+	require.NoError(t, route.Shutdown())
+	require.ErrorIs(t, <-done, ErrListnerClosed)
+	terminalOutcomes := int(usageValue(t, reg, "connection_ends_total", nil))
+	active := usageValue(t, reg, "connections_active", nil)
+	require.Equal(t, 1, terminalOutcomes)
+	require.Zero(t, active)
+	require.Equal(t, []string{"accept/shutdown"}, usageEndings(t, reg))
+}
+
+func TestUsageTransportSSHUnsignedAndUpstream(t *testing.T) {
+	for _, unsigned := range []bool{true, false} {
+		t.Run(map[bool]string{true: "unsigned", false: "upstream"}[unsigned], func(t *testing.T) {
+			_, addr, reg, signer := stockTestProxy(t, time.Second, &stockTestDialer{addr: "127.0.0.1:1"})
+			auth := ssh.PublicKeys(signer)
+			if unsigned {
+				auth = ssh.PublicKeys(refusingSigner{signer})
+			}
+			client, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{User: "session", ClientVersion: upterm.HostSSHClientVersion, Auth: []ssh.AuthMethod{auth}, HostKeyCallback: ssh.InsecureIgnoreHostKey()})
+			if unsigned {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				_, _, _ = client.SendRequest("host", true, nil)
+				_ = client.Close()
+			}
+			awaitUsageEnds(t, reg, 1)
+			if unsigned {
+				require.Zero(t, usageValue(t, reg, "auth_seconds", nil))
+				require.Equal(t, []string{"handshake/eof"}, usageEndings(t, reg))
+			} else {
+				require.Equal(t, []string{"upstream/upstream"}, usageEndings(t, reg))
+				require.Equal(t, float64(1), usageValue(t, reg, "auth_seconds", nil))
+			}
+		})
+	}
+}
+
+func TestUsageTransportWebSocket(t *testing.T) {
+	p, reg := newTestMetrics(t)
+	h := &wsHandler{usage: newUsageMetrics(p), Logger: slog.New(slog.DiscardHandler), SessionManager: newEmbeddedSessionManager(slog.New(slog.DiscardHandler)), ConnDialer: &stockTestDialer{addr: "127.0.0.1:1"}}
+	handler := webHandler(h)
+	for _, path := range []string{"/health", "/getting-started"} {
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", path, nil))
+	}
+	upgradesFromHealthAndHelp := usageValue(t, reg, "connections_total", nil)
+	require.Zero(t, upgradesFromHealthAndHelp)
+	var plainHTTPStatuses []int
+	for _, path := range []string{"/", "/robots.txt"} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		plainHTTPStatuses = append(plainHTTPStatuses, w.Code)
+	}
+	attemptsFromPlainHTTP := usageValue(t, reg, "connections_total", nil)
+	require.Zero(t, attemptsFromPlainHTTP)
+	require.Equal(t, []int{400, 400}, plainHTTPStatuses)
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("Connection", "keep-alive, UpGrAdE")
+	r.Header.Set("Upgrade", "other, WebSocket")
+	handler.ServeHTTP(httptest.NewRecorder(), r)
+	upgradeHeaderRefusals := int(usageValue(t, reg, "connection_ends_total", map[string]string{"stage": "accept", "reason": "header"}))
+	require.Equal(t, 1, upgradeHeaderRefusals)
+	// With application headers, a malformed WebSocket handshake fails at upgrade.
+	r = r.Clone(context.Background())
+	r.Header.Set(upterm.HeaderUptermClientVersion, upterm.HostSSHClientVersion)
+	r.SetBasicAuth("host", "")
+	handler.ServeHTTP(httptest.NewRecorder(), r)
+	failedUpgrades := int(usageValue(t, reg, "connection_ends_total", map[string]string{"stage": "upgrade"}))
+	require.Equal(t, 1, failedUpgrades)
+	denied, err := parseDenySources([]string{"192.0.2.0/24"})
+	require.NoError(t, err)
+	h.deny = sourceDeny{prefixes: denied}
+	r = r.Clone(context.Background())
+	r.RemoteAddr = "192.0.2.1:1234"
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	deniedUpgradeStatus := w.Code
+	require.Equal(t, 403, deniedUpgradeStatus)
+	h.deny = sourceDeny{}
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+	header := http.Header{}
+	header.Set(upterm.HeaderUptermClientVersion, upterm.HostSSHClientVersion)
+	header.Set("Authorization", "Basic aG9zdDo=")
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http"), header)
+	require.NoError(t, err)
+	defer conn.Close()
+	_, _, err = conn.ReadMessage()
+	require.Error(t, err)
+	awaitUsageEnds(t, reg, 4)
+	postUpgradeDialFailures := int(usageValue(t, reg, "connection_ends_total", map[string]string{"stage": "upstream", "reason": "dial"}))
+	require.Equal(t, 1, postUpgradeDialFailures)
+}
+
+func TestUsageTransportSharedListeners(t *testing.T) {
+	p, reg := newTestMetrics(t)
+	sshln, internal := listenLoopback(t), listenLoopback(t)
+	ts := serveListeners(t, Listeners{SSH: sshln, WS: listenLoopback(t), Internal: internal}, func(s *Server) { s.MetricsProvider = p })
+	for _, addr := range []string{sshln.Addr().String(), internal.Addr().String(), ts.bridgeAddr(t)} {
+		requireSSHListening(t, addr)
+	}
+	awaitUsageEnds(t, reg, 3)
+	require.Equal(t, float64(3), usageValue(t, reg, "connections_total", nil))
+	require.Equal(t, float64(1), usageValue(t, reg, "connections_total", map[string]string{"boundary": "public"}))
+	require.Equal(t, float64(2), usageValue(t, reg, "connections_total", map[string]string{"boundary": "internal"}))
+}
+
+func TestUsageTransportWebSocketRecovered(t *testing.T) {
+	for _, resolve := range []bool{false, true} {
+		t.Run(map[bool]string{false: "dial", true: "resolution"}[resolve], func(t *testing.T) {
+			p, reg := newTestMetrics(t)
+			logger := slog.New(slog.DiscardHandler)
+			sm := newSessionManagerWithStore(newMemorySessionStore(logger), routing.NewEncodeDecoder(routing.ModeConsul))
+			user := "missing"
+			if !resolve {
+				var err error
+				user, err = sm.CreateSession(NewSession("session", "127.0.0.1:1", "host", nil, nil))
+				require.NoError(t, err)
+			}
+			c := openGuestWS(t, &wsHandler{usage: newUsageMetrics(p), ConnDialer: sshProxyDialer{sshProxyAddr: standInSSHProxy(t), nodeAddrFromStore: true, Logger: logger}, SessionManager: sm, Logger: logger}, user)
+			_, msg, err := c.ReadMessage()
+			require.NoError(t, err)
+			require.Equal(t, "from the SSH proxy", string(msg))
+			_ = c.Close()
+			awaitUsageEnds(t, reg, 1)
+			recoveredBridges := int(usageValue(t, reg, "connection_ends_total", map[string]string{"stage": "forward", "reason": "recovered"}))
+			require.Equal(t, 1, recoveredBridges)
+			require.Equal(t, float64(len("from the SSH proxy")), usageValue(t, reg, "transport_bytes_total", map[string]string{"direction": "write"}))
+		})
+	}
+}
+
+func TestUsageTransportWebSocketOnly(t *testing.T) {
+	p, reg := newTestMetrics(t)
+	ln := listenLoopback(t)
+	ts := serveListeners(t, Listeners{WS: ln}, func(s *Server) { s.MetricsProvider = p })
+	requireSSHDServing(t, ts.network)
+	r, err := http.NewRequest("GET", "http://"+ln.Addr().String(), nil)
+	require.NoError(t, err)
+	r.Header.Set("Connection", "upgrade")
+	r.Header.Set("Upgrade", "websocket")
+	resp, err := http.DefaultClient.Do(r)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, 400, resp.StatusCode)
+	awaitUsageEnds(t, reg, 1)
+	require.Equal(t, float64(1), usageValue(t, reg, "connections_total", map[string]string{"leg": "websocket"}))
+	require.Zero(t, usageValue(t, reg, "connections_total", map[string]string{"leg": "ssh"}))
+}
+
+func TestUsageTransportGate(t *testing.T) {
+	p, reg := newTestMetrics(t)
+	f := newHopGateFixture(t, func(pxy *sshProxy) {
+		pxy.instruments = newSSHRoutingInstruments(pxy.MetricsProvider)
+		pxy.instruments.usage = newUsageMetrics(p)
+		pxy.listener = listenerShared
+	})
+	u, err := f.connect(t, f.auth, f.authority)
+	require.NoError(t, err)
+	_, err = negotiateHome(t.Context(), u, freshModeRequest(f.route))
+	require.NoError(t, err)
+	ch, requests, err := u.conn.OpenChannel("session", nil)
+	require.NoError(t, err)
+	go ssh.DiscardRequests(requests)
+	_, err = ch.Write([]byte("gate"))
+	require.NoError(t, err)
+	b := make([]byte, 4)
+	_, err = io.ReadFull(ch, b)
+	require.NoError(t, err)
+	require.Equal(t, "gate", string(b))
+	_ = ch.Close()
+	u.Close()
+	awaitUsageEnds(t, reg, 1)
+	require.Equal(t, []string{"forward/normal"}, usageEndings(t, reg))
+	require.Equal(t, float64(1), usageValue(t, reg, "connection_ends_total", map[string]string{"boundary": "internal"}))
+	require.Positive(t, usageValue(t, reg, "transport_bytes_total", map[string]string{"boundary": "unresolved"}))
+	require.Positive(t, usageValue(t, reg, "transport_bytes_total", map[string]string{"boundary": "internal"}))
+	require.Zero(t, usageValue(t, reg, "connections_active", map[string]string{"boundary": "unresolved"}))
+	require.Zero(t, usageValue(t, reg, "connections_active", map[string]string{"boundary": "internal"}))
+	require.Zero(t, usageValue(t, reg, "connections_active", nil))
+}
+
+func TestUsageTransportAdmission(t *testing.T) {
+	for _, verdict := range []string{"message", "waiting", "denied"} {
+		t.Run(verdict, func(t *testing.T) {
+			p, reg := newTestMetrics(t)
+			authority := &fakeAuthority{}
+			ts := newDelegatedTestServer(t, authority, func(s *Server) { s.MetricsProvider = p })
+			var approval *approval
+			switch verdict {
+			case "message":
+				authority.admitWith(showing("not available\n"))
+			case "waiting":
+				approval = newApproval(time.Now().Add(time.Minute))
+				authority.admitWith(waitingOn(waitingMessage, approval))
+			case "denied":
+				authority.admitWith(func(context.Context, *Guest, GuestRequest) (Admission, error) { return Admission{}, nil })
+			}
+			guest, _, err := dialDelegatedGuestAs(t, ts.addr, claimPrefix+"work", openSSHVersion, newProven(t).key)
+			if verdict == "denied" {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				if verdict == "message" {
+					stdout, _, err := runSession(t, guest, false, "")
+					requireExit(t, err, 1)
+					require.Equal(t, "not available\n", stdout)
+				} else {
+					shell := startWaitingShell(t, guest, approval, waitingMessage, nil, "")
+					approval.decideIt(t, awaitOutcome{err: &WaitingEnded{Text: []byte("closed\n")}})
+					rest, err := shell.rest(t)
+					requireExit(t, err, 1)
+					require.Equal(t, "closed\n", rest)
+				}
+				_ = guest.Close()
+			}
+			awaitUsageEnds(t, reg, 1)
+			reason := verdict
+			if verdict == "denied" {
+				reason = "refused"
+			}
+			require.Equal(t, []string{"admission/" + reason}, usageEndings(t, reg))
+			require.Zero(t, usageValue(t, reg, "connection_ends_total", map[string]string{"stage": "forward"}))
+		})
+	}
+}
+
+// Stream operations must credit a positive n even when the same call fails.
+type usagePartialConn struct{ net.Conn }
+
+func (c usagePartialConn) Read(b []byte) (int, error)  { copy(b, "abc"); return 3, io.EOF }
+func (c usagePartialConn) Write(b []byte) (int, error) { return 2, io.ErrClosedPipe }
+func TestUsageTransportPartialIO(t *testing.T) {
+	p, reg := newTestMetrics(t)
+	leg := newUsageMetrics(p).beginLeg("websocket", "public", time.Now())
+	c := leg.wrap(usagePartialConn{})
+	n, err := c.Read(make([]byte, 5))
+	require.Equal(t, 3, n)
+	require.ErrorIs(t, err, io.EOF)
+	n, err = c.Write([]byte("hello"))
+	require.Equal(t, 2, n)
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+	require.Equal(t, float64(3), usageValue(t, reg, "transport_bytes_total", map[string]string{"direction": "read"}))
+	require.Equal(t, float64(2), usageValue(t, reg, "transport_bytes_total", map[string]string{"direction": "write"}))
+	leg.finish("error", time.Now())
+}
+
+func TestUsageTransportAdmissionTimeout(t *testing.T) {
+	for _, screen := range []string{"message", "waiting", "waiting-before-shell"} {
+		t.Run(screen, func(t *testing.T) {
+			p, reg := newTestMetrics(t)
+			authority := &fakeAuthority{}
+			ts := newDelegatedTestServer(t, authority, func(s *Server) { s.MetricsProvider = p; s.HandshakeTimeout = 400 * time.Millisecond })
+			if screen == "message" {
+				authority.admitWith(showing("not available\n"))
+			} else {
+				expiry := time.Now().Add(time.Minute)
+				if screen == "waiting" {
+					expiry = time.Now().Add(200 * time.Millisecond)
+				}
+				authority.admitWith(waitingOn(waitingMessage, newApproval(expiry)))
+			}
+			guest, _, err := dialDelegatedGuestAs(t, ts.addr, claimPrefix+"work", openSSHVersion, newProven(t).key)
+			require.NoError(t, err)
+			defer guest.Close()
+			if screen == "waiting" {
+				stdout, _, err := runSession(t, guest, false, "")
+				requireExit(t, err, 1)
+				require.Contains(t, stdout, expiredMessage)
+			}
+			awaitUsageEnds(t, reg, 1)
+			require.Equal(t, []string{"admission/timeout"}, usageEndings(t, reg))
+		})
+	}
+}
+
+func TestUsageTransportUpstreamTimeout(t *testing.T) {
+	ln := listenLoopback(t)
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			accepted <- c
+		}
+	}()
+	_, addr, reg, signer := stockTestProxy(t, 200*time.Millisecond, &stockTestDialer{addr: ln.Addr().String()})
+	client, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{User: "host", ClientVersion: upterm.HostSSHClientVersion, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: ssh.InsecureIgnoreHostKey()})
+	require.NoError(t, err)
+	defer client.Close()
+	select {
+	case c := <-accepted:
+		defer c.Close()
+	case <-time.After(time.Second):
+		t.Fatal("upstream not dialed")
+	}
+	_, _, _ = client.SendRequest("host", true, nil)
+	_ = client.Close()
+	awaitUsageEnds(t, reg, 1)
+	require.Equal(t, []string{"upstream/timeout"}, usageEndings(t, reg))
+}
+
+func TestUsageTransportGateTimeout(t *testing.T) {
+	p, reg := newTestMetrics(t)
+	f := newHopGateFixture(t, func(pxy *sshProxy) {
+		pxy.instruments = newSSHRoutingInstruments(pxy.MetricsProvider)
+		pxy.instruments.usage = newUsageMetrics(p)
+		pxy.HandshakeTimeout = 200 * time.Millisecond
+	})
+	u, err := f.connect(t, f.auth, f.authority)
+	require.NoError(t, err)
+	defer u.Close()
+	awaitUsageEnds(t, reg, 1)
+	require.Equal(t, []string{"admission/timeout"}, usageEndings(t, reg))
+}
+
+func TestUsageTransportComposedUpstreamFailure(t *testing.T) {
+	p, reg := newTestMetrics(t)
+	f := newHopGateFixtureFor(t, "abcdefghijklmnopqrst", func(pxy *sshProxy) {
+		pxy.instruments = newSSHRoutingInstruments(pxy.MetricsProvider)
+		pxy.instruments.usage = newUsageMetrics(p)
+		pxy.listener = listenerPublic
+		pxy.authority = &fakeAuthority{}
+		pxy.ConnDialer = &stockTestDialer{addr: "127.0.0.1:1"}
+	})
+	_, err := ssh.Dial("tcp", f.addr, &ssh.ClientConfig{User: f.route, Auth: []ssh.AuthMethod{ssh.PublicKeys(f.guest)}, HostKeyCallback: ssh.InsecureIgnoreHostKey()})
+	require.Error(t, err)
+	awaitUsageEnds(t, reg, 1)
+	require.Equal(t, []string{"upstream/upstream"}, usageEndings(t, reg))
+	require.Zero(t, usageValue(t, reg, "auth_seconds", nil))
+}
+
+func TestUsageTransportWebSocketTokens(t *testing.T) {
+	for _, tc := range []struct {
+		name, connection, upgrade string
+		attempts                  float64
+	}{
+		{"connection only", "upgrade", "", 0},
+		{"upgrade only", "", "websocket", 0},
+		{"wrong connection", "keep-alive", "websocket", 0},
+		{"wrong upgrade", "upgrade", "h2c", 0},
+		{"mixed tokens", "keep-alive, UpGrAdE", "h2c, WebSocket", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, reg := newTestMetrics(t)
+			h := &wsHandler{usage: newUsageMetrics(p), Logger: slog.New(slog.DiscardHandler)}
+			r := httptest.NewRequest("GET", "/", nil)
+			r.Header.Set("Connection", tc.connection)
+			r.Header.Set("Upgrade", tc.upgrade)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			require.Equal(t, 400, w.Code)
+			require.Equal(t, tc.attempts, usageValue(t, reg, "connections_total", nil))
+			require.Equal(t, tc.attempts, usageValue(t, reg, "connection_ends_total", nil))
+		})
+	}
+}
+
+func TestUsageTransportSourceRefusal(t *testing.T) {
+	prefixes, err := parseDenySources([]string{"127.0.0.0/8"})
+	require.NoError(t, err)
+	_, addr, reg, _ := stockTestProxy(t, time.Second, &stockTestDialer{addr: "127.0.0.1:1"}, func(p *sshProxy) { p.deny = sourceDeny{prefixes: prefixes}; p.listener = listenerPublic })
+	c, err := net.Dial("tcp", addr)
+	require.NoError(t, err)
+	defer c.Close()
+	n, err := c.Read(make([]byte, 256))
+	require.Zero(t, n)
+	require.ErrorIs(t, err, io.EOF)
+	awaitUsageEnds(t, reg, 1)
+	require.Equal(t, []string{"accept/refused"}, usageEndings(t, reg))
+	require.Zero(t, usageValue(t, reg, "transport_bytes_total", nil))
+}
+
+func TestUsageTransportFurthestStage(t *testing.T) {
+	p, reg := newTestMetrics(t)
+	f := newHopGateFixtureFor(t, "abcdefghijklmnopqrst", func(pxy *sshProxy) {
+		pxy.instruments = newSSHRoutingInstruments(pxy.MetricsProvider)
+		pxy.instruments.usage = newUsageMetrics(p)
+		pxy.listener = listenerPublic
+		pxy.authority = &fakeAuthority{}
+		pxy.ConnDialer = &stockTestDialer{addr: "127.0.0.1:1"}
+	})
+	// The first signed key reaches an upstream dial. A later key is refused by
+	// local admission, which cannot erase the connection's observed progress.
+	_, err := ssh.Dial("tcp", f.addr, &ssh.ClientConfig{User: f.route, Auth: []ssh.AuthMethod{ssh.PublicKeys(f.guest, certTestSigner(t))}, HostKeyCallback: ssh.InsecureIgnoreHostKey()})
+	require.Error(t, err)
+	awaitUsageEnds(t, reg, 1)
+	require.Equal(t, []string{"upstream/refused"}, usageEndings(t, reg))
+	require.Zero(t, usageValue(t, reg, "auth_seconds", nil))
+}

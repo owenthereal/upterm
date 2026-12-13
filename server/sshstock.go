@@ -149,6 +149,9 @@ func (p *SSHRouting) serveStock(ln net.Listener) error {
 	if inst == nil {
 		inst = newSSHRoutingInstruments(p.MetricsProvider)
 	}
+	if inst.usage == nil {
+		inst.usage = newUsageMetrics(p.MetricsProvider)
+	}
 	defer p.joinWorkers()
 	defer cancel()
 	var retryDelay time.Duration // how long to sleep on accept failure
@@ -187,10 +190,16 @@ func (p *SSHRouting) serveStock(ln net.Listener) error {
 			return err
 		}
 		retryDelay = 0
+		kind := listenerShared
+		if p.Auth != nil {
+			kind = p.Auth.listener
+		}
+		leg := inst.usage.beginLeg("ssh", usageBoundary(kind), time.Now())
 		p.mux.Lock()
 		if ctx.Err() != nil {
 			p.mux.Unlock()
 			_ = raw.Close()
+			leg.finish("shutdown", time.Now())
 			return ErrListnerClosed
 		}
 		p.workers.Add(1)
@@ -202,7 +211,10 @@ func (p *SSHRouting) serveStock(ln net.Listener) error {
 			inst.activeConnections.Add(1)
 			defer inst.activeConnections.Add(-1)
 			defer func() { inst.connectionDuration.Observe(time.Since(start).Seconds()) }()
-			if err := p.stockConnection(ctx, raw, inst); err != nil {
+			connectionCtx := context.WithValue(ctx, usageLegContextKey{}, leg)
+			err := p.stockConnection(connectionCtx, leg.wrap(raw), inst)
+			leg.endSSH(ctx, err)
+			if err != nil {
 				p.logger().Debug("SSH connection ended", "addr", raw.RemoteAddr(), "error", err)
 				var ne net.Error
 				if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
@@ -216,6 +228,7 @@ func (p *SSHRouting) serveStock(ln net.Listener) error {
 }
 
 func (p *SSHRouting) stockConnection(ctx context.Context, accepted net.Conn, inst *routingInstruments) error {
+	leg := usageLegFrom(ctx)
 	// raw records its reads from the first byte, the handshake's included, for
 	// the node's sshd to judge a host's silence by. See hostActivity.
 	raw := liveness.NewConn(accepted)
@@ -248,6 +261,7 @@ func (p *SSHRouting) stockConnection(ctx context.Context, accepted net.Conn, ins
 	// go, or the store fail, between the key being offered and its signature
 	// being verified.
 	refuse := func(meta ssh.ConnMetadata, err error) error {
+		leg.outcome("handshake", "refused")
 		if bannerSent {
 			return err
 		}
@@ -326,7 +340,9 @@ func (p *SSHRouting) stockConnection(ctx context.Context, accepted net.Conn, ins
 			// Refused without a banner: a guest the authority did not admit
 			// learns only that its key was refused.
 			if !hop && p.Auth.composedGuest(meta) {
+				leg.stage("admission")
 				if err := p.admitGuest(guest, meta, key, stageDeadline, stage); err != nil {
+					leg.admissionFailed(ctx, err)
 					return nil, err
 				}
 				return &ssh.Permissions{}, nil
@@ -352,15 +368,19 @@ func (p *SSHRouting) stockConnection(ctx context.Context, accepted net.Conn, ins
 	if l := p.Auth.listener; l != listenerInternal && l != listenerBridge && p.Auth.deny.any() && p.Auth.deny.denied(raw.RemoteAddr().String()) {
 		return errSourceDenied
 	}
+	leg.stage("handshake")
 	downstream, channels, requests, err := ssh.NewServerConn(raw, cfg)
 	if err != nil {
 		return err
 	}
+	_, internal := downstream.Permissions.Extensions[permHop]
+	leg.authenticated(internal, time.Now())
 	defer func() { _ = downstream.Close() }()
 	if err := raw.SetDeadline(time.Time{}); err != nil {
 		return err
 	}
 	if gateAuth != nil {
+		leg.stage("admission")
 		return p.serveHopGate(ctx, sshPeer{downstream, channels, requests}, gateAuth, gateKey, stage, inst)
 	}
 	if guest != nil && guest.guest != nil {
@@ -371,6 +391,7 @@ func (p *SSHRouting) stockConnection(ctx context.Context, accepted net.Conn, ins
 			defer guest.upstream.Close()
 			// Counted as the stock path counts it: its upstream is up.
 			inst.authenticatedClient.Add(1)
+			leg.stage("forward")
 			return forwardSSH(guest.ctx, sshPeer{downstream, channels, requests}, guest.upstream.sshPeer, abortConnection, inst.stalledChannelAborts, nil)
 		}
 		return p.serveDelegatedGuest(ctx, guest, sshPeer{downstream, channels, requests}, stage, inst)
@@ -415,6 +436,7 @@ func (p *SSHRouting) stockConnection(ctx context.Context, accepted net.Conn, ins
 		firstCtx, cancelFirst = context.WithTimeout(upstreamCtx, stage/2)
 		defer cancelFirst()
 	}
+	leg.stage("upstream")
 	upstream, err := p.upstreamAttempt(firstCtx, ctx, first)
 	// A host-key mismatch is an upstream failing to prove who it is, not a
 	// stale route, and is never retried elsewhere.
@@ -435,8 +457,10 @@ func (p *SSHRouting) stockConnection(ctx context.Context, accepted net.Conn, ins
 		if first.home != nil && !p.Auth.stillHeld(first.home) {
 			return errGateRefused
 		}
+		leg.stage("forward")
 		return forwardSSH(ctx, peer, upstream.sshPeer, abortScopeFor(clientVersion), inst.stalledChannelAborts, rewrite)
 	}
+	leg.upstreamFailed(ctx, err)
 	// Report the failure on a fresh budget rather than upstreamCtx's: on a dial
 	// or handshake timeout — the most common way to get here — that budget is
 	// already spent, and the peer would be dropped without ever being told why.
@@ -482,6 +506,7 @@ func (u *upstreamConn) Close() {
 // does the downstream's. A failed attempt leaves nothing open. An
 // authentication failure carries the banner the target sent with it.
 func (p *SSHRouting) upstreamAttempt(ctx, parent context.Context, pr *preparedRoute) (*upstreamConn, error) {
+	usageLegFrom(parent).stage("upstream")
 	raw, err := p.Auth.ConnDialer.DialContext(ctx, pr.id)
 	if err != nil {
 		return nil, &dialError{err}

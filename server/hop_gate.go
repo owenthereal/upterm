@@ -578,6 +578,8 @@ func (g *hopGate) request(r *ssh.Request) (bool, []byte, error) {
 // capabilities that admission named; it is delegated work, which a fence or
 // the drain latch refuses and a drain closes.
 func (p *SSHRouting) serveHopGate(ctx context.Context, peer sshPeer, auth *AuthRequest, key ssh.PublicKey, stage time.Duration, inst *routingInstruments) error {
+	leg := usageLegFrom(ctx)
+	leg.stage("admission")
 	g := &hopGate{auth: auth, key: key, lookup: p.Auth.authorities, now: time.Now}
 	var obligation *delegatedObligation
 	defer func() {
@@ -724,6 +726,7 @@ func (p *SSHRouting) serveHopGate(ctx context.Context, peer sshPeer, auth *AuthR
 		return errGateRefused
 	}
 	if ref.Authority == AuthorityLocal && !session.IsClientKeyAllowed(key) {
+		leg.outcome("admission", "refused")
 		rejectCtx, stopReject := context.WithTimeout(heldCtx, min(stage, maxSSHRejectTimeout))
 		defer stopReject()
 		return rejectSSHChannels(rejectCtx, filtered, errUpstreamKeyRefused, nil)
@@ -738,8 +741,10 @@ func (p *SSHRouting) serveHopGate(ctx context.Context, peer sshPeer, auth *AuthR
 	pr := p.Auth.plan(peer.conn, target, routeCreds{relay: []ssh.AuthMethod{ssh.PublicKeys(signers...)}})
 	upstreamCtx, stopDial := context.WithTimeout(heldCtx, stage)
 	defer stopDial()
+	leg.stage("upstream")
 	upstream, err := p.upstreamAttempt(upstreamCtx, heldCtx, pr)
 	if err != nil {
+		leg.upstreamFailed(ctx, err)
 		// The ingress learns why, as from any other hop, on a fresh budget: a
 		// dial or handshake timeout has spent upstreamCtx's.
 		rejectCtx, stopReject := context.WithTimeout(heldCtx, min(stage, maxSSHRejectTimeout))
@@ -755,6 +760,7 @@ func (p *SSHRouting) serveHopGate(ctx context.Context, peer sshPeer, auth *AuthR
 		if obligation == nil || !obligation.publish(func() {}) {
 			return errGateRefused
 		}
+		leg.stage("forward")
 		return forwardSSHWithin(heldCtx, filtered, upstream.sshPeer, abortConnection, inst.stalledChannelAborts, nil, newGuestCapabilities(g.capabilities))
 	}
 	// A retired registration closes its host's upstream; the stock
@@ -766,6 +772,7 @@ func (p *SSHRouting) serveHopGate(ctx context.Context, peer sshPeer, auth *AuthR
 		case <-heldCtx.Done():
 		}
 	}()
+	leg.stage("forward")
 	return forwardSSH(heldCtx, filtered, upstream.sshPeer, abortConnection, inst.stalledChannelAborts, nil)
 }
 
