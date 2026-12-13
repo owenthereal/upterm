@@ -130,7 +130,9 @@ func (s *Sink) Send(ctx context.Context, batch []usage.Record) usage.Result {
 		return usage.Result{Outcome: "invalid_response"}
 	}
 	data, err := readResponse(response)
-	if err != nil {
+	// A cancelled read can finish with a clean EOF. Only acknowledge the
+	// response if its body was observed within the request lifetime.
+	if err != nil || ctx.Err() != nil {
 		return failed(ctx, err, "invalid_response")
 	}
 	var result collector.ExportLogsServiceResponse

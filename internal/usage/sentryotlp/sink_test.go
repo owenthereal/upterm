@@ -436,6 +436,38 @@ func TestUsageOTLPCancellation(t *testing.T) {
 	}
 }
 
+// A transport can deliver the headers, then report a clean EOF after the
+// request is cancelled. An empty protobuf normally acknowledges the full batch.
+type cancelOnEOFTransport struct {
+	cancel context.CancelFunc
+}
+
+func (tr cancelOnEOFTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/x-protobuf"}},
+		Body:       io.NopCloser(tr),
+	}, nil
+}
+
+func (tr cancelOnEOFTransport) Read([]byte) (int, error) {
+	tr.cancel()
+	return 0, io.EOF
+}
+
+func TestUsageOTLPCancellationOnCleanEOF(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := &http.Client{Transport: cancelOnEOFTransport{cancel: cancel}}
+	sink, err := New("https://collector.invalid/v1/logs", fakePublicKey, client)
+	require.NoError(t, err)
+	got := sink.Send(ctx, []usage.Record{recordFixture(t)})
+	require.Equal(t, usage.Result{Outcome: "cancelled"}, got)
+}
+
 func TestUsageOTLPTimeoutAndTransport(t *testing.T) {
 	server, client := receiver(t, func(w http.ResponseWriter, r *http.Request) {
 		drainRequest(t, r)
