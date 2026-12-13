@@ -47,6 +47,7 @@ type guestUsage struct {
 	registration *registrationUsage
 	ingress      string
 	started      time.Time
+	lateOnly     bool   // aggregate-only observer; never enrolled as a guest
 	bytes        uint64 // guarded by registration.mu
 	exited       bool   // guarded by registration.mu
 }
@@ -75,8 +76,9 @@ func (r *registrationUsage) reserve() *usagePin {
 }
 
 // begin transfers the pin even after retirement, because a dial reserved
-// before retirement can still reach the old listener. Cutoff closes accounting
-// to those transfers too; the caller can still release an unused pin.
+// before retirement can still reach the old listener. Cutoff closes enrollment;
+// a caller that actually starts forwarding can then try beginLate. Otherwise
+// it releases the unused pin.
 func (p *usagePin) begin(ingress Ingress, now time.Time) *guestUsage {
 	if p == nil {
 		return nil
@@ -108,6 +110,23 @@ func (p *usagePin) begin(ingress Ingress, now time.Time) *guestUsage {
 		r.metrics.firstGuestSeconds.Observe(firstDelay.Seconds())
 	}
 	return g
+}
+
+// beginLate transfers a proven reservation after cutoff without enrolling a
+// guest in the frozen registration. It is the fallback for actual forwarding
+// when begin returns nil. Consumed or canceled pins cannot create an observer.
+func (p *usagePin) beginLate() *guestUsage {
+	if p == nil {
+		return nil
+	}
+	r := p.registration
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if p.consumed || !r.frozen {
+		return nil
+	}
+	p.consumed = true
+	return &guestUsage{registration: r, lateOnly: true}
 }
 
 func (p *usagePin) release() {
@@ -162,7 +181,8 @@ func (g *guestUsage) credit(dir usageDirection, kind usageCategory, n int) {
 
 // exit follows the final credited write. After cutoff it releases actual work
 // and records the guest duration, without manufacturing an exit in the frozen
-// registration snapshot or changing its current guest count.
+// registration snapshot or changing its current guest count. An aggregate-only
+// observer never contributes guest lifecycle metrics.
 func (g *guestUsage) exit(now time.Time) {
 	if g == nil {
 		return
@@ -185,8 +205,10 @@ func (g *guestUsage) exit(now time.Time) {
 	r.refs--
 	transition := r.finishLocked()
 	r.mu.Unlock()
-	r.metrics.activeGuests.With("ingress", g.ingress).Add(-1)
-	r.metrics.guestSeconds.With("ingress", g.ingress).Observe(now.Sub(g.started).Seconds())
+	if !g.lateOnly {
+		r.metrics.activeGuests.With("ingress", g.ingress).Add(-1)
+		r.metrics.guestSeconds.With("ingress", g.ingress).Observe(now.Sub(g.started).Seconds())
+	}
 	r.emitTransition(transition)
 }
 

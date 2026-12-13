@@ -351,6 +351,124 @@ func TestUsageRegistrationFreeze(t *testing.T) {
 	require.Zero(t, registrationMetric(t, reg, "guests_active", map[string]string{"ingress": "unknown"}))
 }
 
+// A proven reservation can reach actual forwarding after accounting freezes.
+// Its writes must remain visible only as late bytes, without revising the
+// final snapshot or decrementing a guest gauge it never incremented.
+func TestUsageRegistrationLateReservedGuest(t *testing.T) {
+	r, reg, now := registrationFixture(t, true)
+	p := r.reserve()
+	r.freeze(now.Add(time.Minute))
+	frozen := r.totals()
+	require.Equal(t, uint64(1), r.refs)
+	require.Nil(t, p.begin(Ingress_INGRESS_SSH, now.Add(2*time.Minute)), "cutoff keeps registration enrollment closed")
+	g := p.beginLate()
+	require.NotNil(t, g, "an outstanding reservation needs a late-byte sink")
+	require.Nil(t, p.begin(Ingress_INGRESS_SSH, now.Add(2*time.Minute)))
+	require.Nil(t, p.beginLate())
+	p.release()
+	p.release()
+	require.Equal(t, uint64(1), r.refs, "only the transferred guest can release the pin")
+	var dst bytes.Buffer
+	n, err := dst.Write([]byte("late stdout"))
+	require.NoError(t, err)
+	g.credit(usageHostToGuest, usageExec, n)
+	n, err = dst.Write([]byte("late stderr!"))
+	require.NoError(t, err)
+	g.credit(usageHostToGuest, usageExec, n)
+	g.credit(usageGuestToHost, usageUnknown, 0)
+	g.credit(usageGuestToHost, usageUnknown, -1)
+	require.Equal(t, 23.0, registrationMetric(t, reg, "late_bytes_total", nil))
+	require.Equal(t, frozen, r.totals())
+	require.Zero(t, registrationMetric(t, reg, "guests_total", map[string]string{"ingress": "ssh"}))
+	require.Zero(t, registrationMetric(t, reg, "guests_active", map[string]string{"ingress": "ssh"}))
+	g.exit(now.Add(3 * time.Minute))
+	g.exit(now.Add(4 * time.Minute))
+	p.release()
+	r.freeze(now.Add(5 * time.Minute))
+	r.retire("superseded", now.Add(6*time.Minute))
+	require.Equal(t, frozen, r.totals())
+	require.Zero(t, r.refs)
+	require.Zero(t, registrationMetric(t, reg, "guests_active", map[string]string{"ingress": "ssh"}))
+	require.Zero(t, registrationMetric(t, reg, "registrations", map[string]string{"state": "active"}))
+	require.Zero(t, registrationMetric(t, reg, "registrations", map[string]string{"state": "draining"}))
+	require.Equal(t, 1.0, registrationMetric(t, reg, "registrations_total", map[string]string{"event": "ended"}))
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	for _, family := range families {
+		require.NotContains(t, []string{
+			"test_server_usage_guests_total",
+			"test_server_usage_guests_active",
+			"test_server_usage_guest_seconds",
+			"test_server_usage_first_guest_seconds",
+		}, family.GetName(), "late-only observers cannot fabricate guest lifecycle metrics under any label")
+	}
+}
+
+func TestUsageRegistrationLatePinRaces(t *testing.T) {
+	r, reg, now := registrationFixture(t, true)
+	var pins []*usagePin
+	for range 32 {
+		pins = append(pins, r.reserve())
+	}
+	r.freeze(now)
+	frozen := r.totals()
+	guests := make(chan *guestUsage, len(pins))
+	var wg sync.WaitGroup
+	for _, p := range pins {
+		wg.Go(func() { p.release() })
+		wg.Go(func() {
+			g := p.begin(Ingress_INGRESS_WEBSOCKET, now)
+			if g == nil {
+				g = p.beginLate()
+			}
+			guests <- g
+		})
+	}
+	wg.Wait()
+	close(guests)
+	var entered []*guestUsage
+	for g := range guests {
+		if g != nil {
+			entered = append(entered, g)
+		}
+	}
+	require.Equal(t, uint64(len(entered)), r.refs)
+	for _, g := range entered {
+		wg.Go(func() { g.credit(usageHostToGuest, usageUnknown, 7) })
+	}
+	wg.Wait()
+	for _, g := range entered {
+		wg.Go(func() { g.exit(now) })
+		wg.Go(func() { g.exit(now) })
+	}
+	wg.Wait()
+	require.Equal(t, float64(7*len(entered)), registrationMetric(t, reg, "late_bytes_total", nil))
+	require.Equal(t, frozen, r.totals())
+	require.Zero(t, r.refs)
+	require.Zero(t, registrationMetric(t, reg, "guests_total", map[string]string{"ingress": "websocket"}))
+	require.Zero(t, registrationMetric(t, reg, "guests_active", map[string]string{"ingress": "websocket"}))
+	require.Equal(t, 1.0, registrationMetric(t, reg, "registrations_total", map[string]string{"event": "ended"}))
+}
+
+func TestUsageRegistrationLateFallbackDisposition(t *testing.T) {
+	r, reg, now := registrationFixture(t, true)
+	p := r.reserve()
+	require.Nil(t, p.beginLate(), "late fallback cannot enroll before cutoff")
+	g := p.begin(Ingress_INGRESS_SSH, now)
+	require.NotNil(t, g, "rejected fallback leaves a live reservation usable")
+	released := r.reserve()
+	r.freeze(now)
+	released.release()
+	require.Nil(t, released.beginLate(), "a canceled reservation cannot resume accounting")
+	require.Nil(t, p.beginLate(), "an enrolled guest cannot acquire another observer")
+	g.credit(usageHostToGuest, usageExec, 7)
+	g.exit(now)
+	require.Zero(t, r.refs)
+	require.Equal(t, 7.0, registrationMetric(t, reg, "late_bytes_total", nil))
+	require.Zero(t, registrationMetric(t, reg, "guests_active", map[string]string{"ingress": "ssh"}))
+	require.Equal(t, 1.0, registrationMetric(t, reg, "registrations_total", map[string]string{"event": "ended"}))
+}
+
 // Concurrent credits, exits and repeated cutoff must conserve all successful
 // bytes without revising frozen snapshots or finishing a registration twice.
 func TestUsageRegistrationConcurrentFreeze(t *testing.T) {
