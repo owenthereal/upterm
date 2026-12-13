@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/owenthereal/upterm/internal/usage"
-	common "go.opentelemetry.io/proto/slim/otlp/common/v1"
-	logs "go.opentelemetry.io/proto/slim/otlp/logs/v1"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/log"
 )
 
 var (
@@ -15,9 +15,9 @@ var (
 	errRecord   = errors.New("invalid usage record")
 )
 
-// logRecord is the complete wire allowlist. It copies scalar values only;
-// neither a logging SDK nor ambient resource, scope or trace state participates.
-func logRecord(r usage.Record) (*logs.LogRecord, error) {
+// logRecord is the per-record allowlist. The SDK attaches operator-provided
+// resource labels separately, outside the usage attributes.
+func logRecord(r usage.Record) (log.Record, error) {
 	for _, field := range []struct {
 		value string
 		limit int
@@ -26,34 +26,34 @@ func logRecord(r usage.Record) (*logs.LogRecord, error) {
 		{r.Status, 10}, {r.Completeness, 15}, {r.EndReason, 15},
 	} {
 		if len(field.value) > field.limit {
-			return nil, errOversize
+			return log.Record{}, errOversize
 		}
 	}
 	if r.Status != "checkpoint" && r.Status != "final" {
-		return nil, errRecord
+		return log.Record{}, errRecord
 	}
 	if r.Completeness != "complete_so_far" && r.Completeness != "incomplete" {
-		return nil, errRecord
+		return log.Record{}, errRecord
 	}
 	switch r.EndReason {
 	case "", "host_disconnect", "forward_cancel", "superseded", "lease_lost", "shutdown", "other":
 	default:
-		return nil, errRecord
+		return log.Record{}, errRecord
 	}
 	if !validTime(r.AdoptedAt) || !validTime(r.ObservedAt) || !r.RetiredAt.IsZero() && !validTime(r.RetiredAt) {
-		return nil, errRecord
+		return log.Record{}, errRecord
 	}
-	attrs := make([]*common.KeyValue, 0, 43)
+	var record log.Record
 	var invalid bool
 	str := func(key, value string) {
-		attrs = append(attrs, &common.KeyValue{Key: key, Value: &common.AnyValue{Value: &common.AnyValue_StringValue{StringValue: value}}})
+		record.AddAttributes(attribute.String(key, value))
 	}
 	integer := func(key string, value uint64) {
 		if value > math.MaxInt64 {
 			invalid = true
 			return
 		}
-		attrs = append(attrs, &common.KeyValue{Key: key, Value: &common.AnyValue{Value: &common.AnyValue_IntValue{IntValue: int64(value)}}})
+		record.AddAttributes(attribute.Int64(key, int64(value)))
 	}
 	duration := func(key string, value time.Duration) {
 		if value < 0 {
@@ -116,12 +116,13 @@ func logRecord(r usage.Record) (*logs.LogRecord, error) {
 		}
 	}
 	if invalid {
-		return nil, errRecord
+		return log.Record{}, errRecord
 	}
-	return &logs.LogRecord{
-		TimeUnixNano: uint64(r.ObservedAt.UnixNano()), SeverityNumber: logs.SeverityNumber_SEVERITY_NUMBER_INFO,
-		SeverityText: "INFO", Body: &common.AnyValue{Value: &common.AnyValue_StringValue{StringValue: "uptermd.usage.registration"}}, Attributes: attrs,
-	}, nil
+	record.SetTimestamp(r.ObservedAt)
+	record.SetSeverity(log.SeverityInfo)
+	record.SetSeverityText("INFO")
+	record.SetBody(attribute.StringValue("uptermd.usage.registration"))
+	return record, nil
 }
 
 // UnixNano is undefined outside its signed range. Round-trip before conversion

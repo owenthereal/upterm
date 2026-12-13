@@ -2,7 +2,6 @@
 package sentryotlp
 
 import (
-	"bytes"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -16,10 +15,10 @@ import (
 	"time"
 
 	"github.com/owenthereal/upterm/internal/usage"
-	collector "go.opentelemetry.io/proto/slim/otlp/collector/logs/v1"
-	logs "go.opentelemetry.io/proto/slim/otlp/logs/v1"
-	resource "go.opentelemetry.io/proto/slim/otlp/resource/v1"
-	"google.golang.org/protobuf/proto"
+	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
+	"go.opentelemetry.io/otel/log"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
+	"go.opentelemetry.io/otel/sdk/resource"
 )
 
 const (
@@ -31,8 +30,8 @@ const (
 // Sink owns no queue, retry loop or worker. The caller supplies one batch at a
 // time; Send retains neither records nor response details after returning.
 type Sink struct {
-	endpoint, auth string
-	client         http.Client
+	logger   log.Logger
+	exporter *otlploghttp.Exporter
 }
 
 var _ usage.Sink = (*Sink)(nil)
@@ -59,148 +58,183 @@ func New(endpoint, publicKey string, client *http.Client) (*Sink, error) {
 			return nil, errors.New("invalid usage public key")
 		}
 	}
-	s := &Sink{endpoint: u.String(), auth: "sentry sentry_key=" + publicKey}
+	var hc http.Client
 	if client != nil {
-		s.client = *client
+		hc = *client
 	}
-	s.client.Jar = nil
-	s.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return s, nil
+	hc.Jar = nil
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if hc.Transport == nil {
+		hc.Transport = http.DefaultTransport
+	}
+	hc.Transport = transport{hc.Transport}
+
+	exporter, err := otlploghttp.New(context.Background(),
+		otlploghttp.WithEndpointURL(u.String()),
+		otlploghttp.WithHeaders(map[string]string{
+			"X-Sentry-Auth":   "sentry sentry_key=" + publicKey,
+			"Accept-Encoding": "gzip", // Keep the wire limit ahead of decompression.
+		}),
+		otlploghttp.WithHTTPClient(&hc),
+		otlploghttp.WithTLSClientConfig(nil), // Do not load unrelated OTLP certificate files.
+		otlploghttp.WithTimeout(2*time.Second),
+		otlploghttp.WithCompression(otlploghttp.GzipCompression),
+		otlploghttp.WithMaxRequestSize(usage.MaxBatchBytes),
+		otlploghttp.WithMaxResponseSize(maxResponseBytes),
+		otlploghttp.WithRetry(otlploghttp.RetryConfig{Enabled: false}),
+	)
+	if err != nil {
+		return nil, errors.New("invalid usage exporter")
+	}
+	// WithResource merges OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES.
+	// Start empty to exclude SDK defaults. The allowlist bounds attribute
+	// counts and lengths, so unrelated SDK limits must not truncate them.
+	provider := sdklog.NewLoggerProvider(
+		sdklog.WithResource(resource.Empty()),
+		sdklog.WithAttributeCountLimit(-1),
+		sdklog.WithAttributeValueLengthLimit(-1),
+		sdklog.WithProcessor(batchProcessor{}),
+	)
+	return &Sink{logger: provider.Logger(""), exporter: exporter}, nil
+}
+
+// The SDK creates resource-aware records in Emit. Hand each one synchronously
+// back to this Send only, without another queue or a global logger.
+type batchProcessor struct{}
+type batchKey struct{}
+
+func (batchProcessor) Enabled(context.Context, sdklog.EnabledParameters) bool { return true }
+func (batchProcessor) Shutdown(context.Context) error                         { return nil }
+func (batchProcessor) ForceFlush(context.Context) error                       { return nil }
+func (batchProcessor) OnEmit(ctx context.Context, record *sdklog.Record) error {
+	records := ctx.Value(batchKey{}).(*[]sdklog.Record)
+	record.SetObservedTimestamp(time.Time{}) // Only the measurement timestamp goes on the wire.
+	*records = append(*records, record.Clone())
+	return nil
 }
 
 func (s *Sink) Send(ctx context.Context, batch []usage.Record) usage.Result {
 	if len(batch) == 0 {
 		return usage.Result{}
 	}
+	oversize := usage.Result{Rejected: len(batch), Outcome: "oversize"}
 	if len(batch) > usage.MaxBatchRecords {
-		return usage.Result{Rejected: len(batch), Outcome: "oversize"}
+		return oversize
 	}
 	// The exporter's deadline can be earlier (especially during shutdown).
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	records := make([]*logs.LogRecord, 0, len(batch))
+	records := make([]sdklog.Record, 0, len(batch))
+	// Never inherit a caller's trace or logging context into the records.
+	emit := context.WithValue(context.Background(), batchKey{}, &records)
 	for _, r := range batch {
-		log, err := logRecord(r)
+		record, err := logRecord(r)
 		if err == errOversize {
-			return usage.Result{Rejected: len(batch), Outcome: "oversize"}
+			return oversize
 		}
 		if err != nil {
 			return usage.Result{Outcome: "unknown"}
 		}
-		records = append(records, log)
+		s.logger.Emit(emit, record)
 	}
-	request := &collector.ExportLogsServiceRequest{ResourceLogs: []*logs.ResourceLogs{{Resource: &resource.Resource{}, ScopeLogs: []*logs.ScopeLogs{{LogRecords: records}}}}}
-	if proto.Size(request) > usage.MaxBatchBytes {
-		return usage.Result{Rejected: len(batch), Outcome: "oversize"}
-	}
-	body, err := proto.Marshal(request)
-	if err != nil {
+
+	// Export errors can contain URLs, response messages and other sensitive
+	// details. Use only the request's bounded observations for accounting.
+	var x exchange
+	err := s.exporter.Export(context.WithValue(ctx, exchangeKey{}, &x), records)
+	switch {
+	case x.retryAfter > 0:
+		return usage.Result{Outcome: "throttled", RetryAfter: x.retryAfter}
+	case errors.Is(ctx.Err(), context.Canceled):
+		return usage.Result{Outcome: "cancelled"}
+	case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
+		return usage.Result{Outcome: "timeout"}
+	case !x.sent:
+		// The SDK rejects oversized serialized requests before RoundTrip.
+		return oversize
+	case x.status == 0:
+		return usage.Result{Outcome: "transport_error"}
+	case x.status != http.StatusOK:
 		return usage.Result{Outcome: "unknown"}
-	}
-	// Fixed output storage cannot double its capacity like bytes.Buffer. The
-	// standard gzip compressor has fixed-size tables/window, independent of input.
-	compressed := boundedBuffer{data: make([]byte, 0, maxCompressedBytes)}
-	z := gzip.NewWriter(&compressed)
-	_, err = z.Write(body)
-	closeErr := z.Close()
-	if err != nil || closeErr != nil {
-		return usage.Result{Rejected: len(batch), Outcome: "oversize"}
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint, bytes.NewReader(compressed.data))
-	if err != nil {
-		return usage.Result{Outcome: "unknown"}
-	}
-	req.Header.Set("Content-Type", "application/x-protobuf")
-	req.Header.Set("Content-Encoding", "gzip")
-	req.Header.Set("Accept-Encoding", "gzip")
-	req.Header.Set("X-Sentry-Auth", s.auth)
-	response, err := s.client.Do(req)
-	if err != nil {
-		return failed(ctx, err, "transport_error")
-	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode == http.StatusTooManyRequests || response.StatusCode == http.StatusServiceUnavailable {
-		return usage.Result{Outcome: "throttled", RetryAfter: retryAfter(response.Header.Get("Retry-After"), time.Now())}
-	}
-	if response.StatusCode != http.StatusOK {
-		return usage.Result{Outcome: "unknown"}
-	}
-	mediaType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/x-protobuf" {
+	case err != nil || x.decoded.N != maxResponseBytes+1:
 		return usage.Result{Outcome: "invalid_response"}
+	default:
+		return usage.Result{Accepted: len(batch)}
 	}
-	data, err := readResponse(response)
-	// A cancelled read can finish with a clean EOF. Only acknowledge the
-	// response if its body was observed within the request lifetime.
-	if err != nil || ctx.Err() != nil {
-		return failed(ctx, err, "invalid_response")
-	}
-	var result collector.ExportLogsServiceResponse
-	if err = proto.Unmarshal(data, &result); err != nil {
-		return usage.Result{Outcome: "invalid_response"}
-	}
-	// Unknown-only protobuf is not evidence of acknowledgement. Conservatively
-	// reject any unknown fields, including inside partial_success.
-	if len(result.ProtoReflect().GetUnknown()) != 0 || result.PartialSuccess != nil && len(result.PartialSuccess.ProtoReflect().GetUnknown()) != 0 {
-		return usage.Result{Outcome: "invalid_response"}
-	}
-	rejected := result.GetPartialSuccess().GetRejectedLogRecords()
-	if rejected < 0 || rejected > int64(len(batch)) {
-		return usage.Result{Outcome: "invalid_response"}
-	}
-	return usage.Result{Accepted: len(batch) - int(rejected), Rejected: int(rejected)}
 }
 
-// Only bounded vocabulary crosses the sender boundary. Never include errors,
-// response messages, endpoint URLs or authentication in the outcome.
-func failed(ctx context.Context, err error, outcome string) usage.Result {
-	if errors.Is(ctx.Err(), context.Canceled) {
-		outcome = "cancelled"
-	} else if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
-		outcome = "timeout"
-	}
-	return usage.Result{Outcome: outcome}
+type exchangeKey struct{}
+type exchange struct {
+	sent       bool
+	decoded    io.LimitedReader
+	status     int
+	retryAfter time.Duration
 }
 
-type boundedBuffer struct{ data []byte }
+// The SDK owns encoding, compression and HTTP delivery. Observe the headers
+// it doesn't expose and bound wire bytes in addition to its decoded limits.
+type transport struct{ http.RoundTripper }
 
-func (b *boundedBuffer) Write(p []byte) (int, error) {
-	if len(p) > cap(b.data)-len(b.data) {
-		return 0, errOversize
+func (t transport) RoundTrip(req *http.Request) (*http.Response, error) {
+	x := req.Context().Value(exchangeKey{}).(*exchange)
+	// The SDK's gzip body is replayable but has unknown ContentLength.
+	// Count a fresh reader so an over-limit request never reaches the network.
+	if req.GetBody == nil {
+		_ = req.Body.Close()
+		return nil, errOversize
 	}
-	b.data = append(b.data, p...)
-	return len(p), nil
-}
-
-func readResponse(response *http.Response) ([]byte, error) {
-	raw, err := io.ReadAll(io.LimitReader(response.Body, maxCompressedResponseBytes+1))
+	body, err := req.GetBody()
+	if err != nil {
+		_ = req.Body.Close()
+		return nil, err
+	}
+	n, err := io.Copy(io.Discard, io.LimitReader(body, maxCompressedBytes+1))
+	_ = body.Close()
+	if err != nil || n > maxCompressedBytes {
+		_ = req.Body.Close()
+		return nil, errOversize
+	}
+	x.sent = true
+	resp, err := t.RoundTripper.RoundTrip(req)
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) > maxCompressedResponseBytes {
-		return nil, errOversize
+	x.status = resp.StatusCode
+	if x.status == http.StatusTooManyRequests || x.status == http.StatusServiceUnavailable {
+		x.retryAfter = retryAfter(resp.Header.Get("Retry-After"), time.Now())
 	}
-	var reader io.Reader = bytes.NewReader(raw)
-	switch response.Header.Get("Content-Encoding") {
+	resp.Body = http.MaxBytesReader(nil, resp.Body, maxCompressedResponseBytes)
+	if x.status != http.StatusOK || len(resp.Header.Values("Content-Type")) != 1 || len(resp.Header.Values("Content-Encoding")) > 1 {
+		return resp, nil
+	}
+
+	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/x-protobuf" {
+		return resp, nil
+	}
+	var decoded io.Reader = resp.Body
+	switch resp.Header.Get("Content-Encoding") {
 	case "", "identity":
 	case "gzip":
-		z, err := gzip.NewReader(reader)
+		z, err := gzip.NewReader(resp.Body)
 		if err != nil {
+			_ = resp.Body.Close()
 			return nil, err
 		}
-		defer func() { _ = z.Close() }()
-		reader = z
+		decoded = z
+		resp.Header.Del("Content-Encoding")
 	default:
-		return nil, errRecord
+		return resp, nil
 	}
-	decoded, err := io.ReadAll(io.LimitReader(reader, maxResponseBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(decoded) > maxResponseBytes {
-		return nil, errOversize
-	}
-	return decoded, nil
+	// Only the canonical empty protobuf is an unequivocal acknowledgement.
+	// A partial success (including a warning) or an unknown extension leaves
+	// the entire batch unconfirmed, with zero accepted and zero rejected.
+	x.decoded = io.LimitedReader{R: decoded, N: maxResponseBytes + 1}
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{&x.decoded, resp.Body}
+	return resp, nil
 }
 
 func retryAfter(value string, now time.Time) time.Duration {

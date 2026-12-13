@@ -8,16 +8,21 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/owenthereal/upterm/internal/usage"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace"
 	collector "go.opentelemetry.io/proto/slim/otlp/collector/logs/v1"
 	common "go.opentelemetry.io/proto/slim/otlp/common/v1"
+	logs "go.opentelemetry.io/proto/slim/otlp/logs/v1"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -101,6 +106,8 @@ func captureRequest(ch chan<- receivedRequest) http.HandlerFunc {
 // Removing any field, changing a type/value, or inheriting identity/trace context
 // must fail this independent wire allowlist and literal value fixture.
 func TestUsageOTLPFields(t *testing.T) {
+	t.Setenv("OTEL_SERVICE_NAME", "")
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "")
 	ch := make(chan receivedRequest, 1)
 	server, client := receiver(t, captureRequest(ch))
 	r := recordFixture(t)
@@ -123,6 +130,11 @@ func TestUsageOTLPFields(t *testing.T) {
 	require.Len(t, request.ResourceLogs, 1)
 	resource := request.ResourceLogs[0]
 	require.Empty(t, resource.Resource.GetAttributes())
+	requireUsageFields(t, r, resource)
+}
+
+func requireUsageFields(t *testing.T, r usage.Record, resource *logs.ResourceLogs) {
+	t.Helper()
 	require.Empty(t, resource.SchemaUrl)
 	require.Len(t, resource.ScopeLogs, 1)
 	scope := resource.ScopeLogs[0]
@@ -175,6 +187,90 @@ func TestUsageOTLPFields(t *testing.T) {
 	require.ElementsMatch(t, allowedKeys, receivedKeys)
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Resource labels are operator-controlled. They must neither replace usage
+// fields nor give ambient telemetry settings control of the destination.
+func TestUsageOTLPResource(t *testing.T) {
+	const endpoint = "https://collector.invalid/api/project/otlp/v1/logs"
+	u, err := url.Parse(endpoint)
+	require.NoError(t, err)
+	jar, err := cookiejar.New(nil)
+	require.NoError(t, err)
+	jar.SetCookies(u, []*http.Cookie{{Name: "ambient", Value: fakeSecret}})
+	for _, prefix := range []string{"OTEL_EXPORTER_OTLP_", "OTEL_EXPORTER_OTLP_LOGS_"} {
+		t.Setenv(prefix+"ENDPOINT", "http://stray.invalid/other")
+		t.Setenv(prefix+"INSECURE", "true")
+		t.Setenv(prefix+"HEADERS", "X-Sentry-Auth=other,Authorization=wrong")
+		t.Setenv(prefix+"COMPRESSION", "none")
+	}
+	t.Setenv("OTEL_LOGRECORD_ATTRIBUTE_COUNT_LIMIT", "1")
+	t.Setenv("OTEL_LOGRECORD_ATTRIBUTE_VALUE_LENGTH_LIMIT", "2")
+	ctx := trace.ContextWithSpanContext(t.Context(), trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}, TraceFlags: trace.FlagsSampled,
+	}))
+	for _, tc := range []struct {
+		name, service, attrs string
+		want                 map[string]string
+	}{
+		{"unset", "", "", map[string]string{}},
+		{"configured", "synthetic-service", "host.name=synthetic-host,region=synthetic-resource",
+			map[string]string{"service.name": "synthetic-service", "host.name": "synthetic-host", "region": "synthetic-resource"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OTEL_SERVICE_NAME", tc.service)
+			t.Setenv("OTEL_RESOURCE_ATTRIBUTES", tc.attrs)
+			ch := make(chan receivedRequest, 1)
+			client := &http.Client{Jar: jar, Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				require.Equal(t, endpoint, req.URL.String())
+				w := httptest.NewRecorder()
+				captureRequest(ch)(w, req)
+				return w.Result(), nil
+			})}
+			sink, err := New(endpoint, fakePublicKey, client)
+			require.NoError(t, err)
+			r := recordFixture(t)
+			require.Equal(t, usage.Result{Accepted: 1}, sink.Send(ctx, []usage.Record{r}))
+			require.Same(t, jar, client.Jar)
+			got := <-ch
+			require.NoError(t, got.err)
+			require.Equal(t, []string{"sentry sentry_key=" + fakePublicKey}, got.header.Values("X-Sentry-Auth"))
+			require.Empty(t, got.header.Values("Authorization"))
+			require.Empty(t, got.header.Values("Cookie"))
+			var request collector.ExportLogsServiceRequest
+			require.NoError(t, proto.Unmarshal(got.body, &request))
+			require.Len(t, request.ResourceLogs, 1)
+			resource := request.ResourceLogs[0]
+			labels := make(map[string]string)
+			for _, a := range resource.GetResource().GetAttributes() {
+				labels[a.Key] = a.Value.GetStringValue()
+			}
+			require.Equal(t, tc.want, labels)
+			requireUsageFields(t, r, resource)
+		})
+	}
+}
+
+func TestUsageOTLPResourceCountsTowardRequestLimit(t *testing.T) {
+	// Each value fits the Windows environment limit, while the combined
+	// UTF-8 labels exceed the serialized request limit.
+	t.Setenv("OTEL_SERVICE_NAME", strings.Repeat("界", 24*1024))
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "large="+strings.Repeat("界", 24*1024))
+	var requests int
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		drainRequest(t, req)
+		return httptest.NewRecorder().Result(), nil
+	})}
+	sink, err := New("https://collector.invalid/v1/logs", fakePublicKey, client)
+	require.NoError(t, err)
+	result := sink.Send(t.Context(), []usage.Record{recordFixture(t)})
+	require.Zero(t, requests)
+	require.Equal(t, usage.Result{Rejected: 1, Outcome: "oversize"}, result)
+}
+
 func TestUsageOTLPAbsentFields(t *testing.T) {
 	ch := make(chan receivedRequest, 1)
 	server, client := receiver(t, captureRequest(ch))
@@ -200,6 +296,44 @@ func TestUsageOTLPAbsentFields(t *testing.T) {
 	}, keys)
 }
 
+// Concatenated gzip members can exceed the wire limit even when they
+// decompress to a perfectly valid empty acknowledgement.
+func TestUsageOTLPCompressedResponseLimit(t *testing.T) {
+	var member bytes.Buffer
+	require.NoError(t, gzip.NewWriter(&member).Close())
+	wire := bytes.Repeat(member.Bytes(), 65*1024/member.Len()+1)
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		drainRequest(t, req)
+		w := httptest.NewRecorder()
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		w.Header().Set("Content-Encoding", "gzip")
+		_, err := w.Write(wire)
+		require.NoError(t, err)
+		return w.Result(), nil
+	})}
+	sink, err := New("https://collector.invalid/v1/logs", fakePublicKey, client)
+	require.NoError(t, err)
+	require.Equal(t, usage.Result{Outcome: "invalid_response"}, sink.Send(t.Context(), []usage.Record{recordFixture(t)}))
+}
+
+func TestUsageOTLPAmbiguousHeaders(t *testing.T) {
+	for _, header := range []string{"Content-Type", "Content-Encoding"} {
+		t.Run(header, func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				drainRequest(t, req)
+				w := httptest.NewRecorder()
+				w.Header().Set("Content-Type", "application/x-protobuf")
+				w.Header().Set("Content-Encoding", "identity")
+				w.Header().Add(header, "unexpected")
+				return w.Result(), nil
+			})}
+			sink, err := New("https://collector.invalid/v1/logs", fakePublicKey, client)
+			require.NoError(t, err)
+			require.Equal(t, usage.Result{Outcome: "invalid_response"}, sink.Send(t.Context(), []usage.Record{recordFixture(t)}))
+		})
+	}
+}
+
 func TestUsageOTLPResponse(t *testing.T) {
 	partial := func(rejected int64, message string) []byte {
 		b, err := proto.Marshal(&collector.ExportLogsServiceResponse{PartialSuccess: &collector.ExportLogsPartialSuccess{RejectedLogRecords: rejected, ErrorMessage: message}})
@@ -214,9 +348,10 @@ func TestUsageOTLPResponse(t *testing.T) {
 		want                         usage.Result
 	}{
 		{name: "empty success", status: 200, want: usage.Result{Accepted: 3}},
-		{name: "partial rejection", status: 200, body: partial(1, fakeSecret), want: usage.Result{Accepted: 2, Rejected: 1}},
-		{name: "all rejected", status: 200, body: partial(3, fakeAccount), want: usage.Result{Rejected: 3}},
-		{name: "warning", status: 200, body: partial(0, fakeSecret), want: usage.Result{Accepted: 3}},
+		{name: "gzip empty success", status: 200, encoding: "gzip", want: usage.Result{Accepted: 3}},
+		{name: "partial rejection", status: 200, body: partial(1, fakeSecret), want: usage.Result{Outcome: "invalid_response"}},
+		{name: "all rejected", status: 200, body: partial(3, fakeAccount), want: usage.Result{Outcome: "invalid_response"}},
+		{name: "warning", status: 200, body: partial(0, fakeSecret), want: usage.Result{Outcome: "invalid_response"}},
 		{name: "negative count", status: 200, body: partial(-1, ""), want: usage.Result{Outcome: "invalid_response"}},
 		{name: "impossible count", status: 200, body: partial(4, ""), want: usage.Result{Outcome: "invalid_response"}},
 		{name: "overflow count", status: 200, body: partial(math.MaxInt64, ""), want: usage.Result{Outcome: "invalid_response"}},
@@ -224,8 +359,8 @@ func TestUsageOTLPResponse(t *testing.T) {
 		{name: "unknown only", status: 200, body: []byte{0x10, 1}, want: usage.Result{Outcome: "invalid_response"}},
 		{name: "unknown nested only", status: 200, body: []byte{0x0a, 2, 0x18, 1}, want: usage.Result{Outcome: "invalid_response"}},
 		{name: "oversized", status: 200, body: partial(0, strings.Repeat("x", 65536)), want: usage.Result{Outcome: "invalid_response"}},
-		{name: "exact decoded limit", status: 200, body: partial(0, strings.Repeat("x", 65528)), want: usage.Result{Accepted: 3}},
-		{name: "gzip partial", status: 200, body: partial(1, ""), encoding: "gzip", want: usage.Result{Accepted: 2, Rejected: 1}},
+		{name: "exact decoded limit", status: 200, body: partial(0, strings.Repeat("x", 65528)), want: usage.Result{Outcome: "invalid_response"}},
+		{name: "gzip partial", status: 200, body: partial(1, ""), encoding: "gzip", want: usage.Result{Outcome: "invalid_response"}},
 		{name: "gzip oversized decoded", status: 200, body: partial(0, strings.Repeat("x", 65536)), encoding: "gzip", want: usage.Result{Outcome: "invalid_response"}},
 		{name: "gzip invalid", status: 200, body: []byte("not gzip"), encoding: "broken-gzip", want: usage.Result{Outcome: "invalid_response"}},
 		{name: "unknown encoding", status: 200, encoding: "br", want: usage.Result{Outcome: "invalid_response"}},
@@ -279,6 +414,40 @@ func TestUsageOTLPResponse(t *testing.T) {
 			require.Equal(t, int32(1), requests.Load())
 			require.NotContains(t, fmt.Sprint(result), fakeSecret)
 			require.NotContains(t, fmt.Sprint(result), fakeAccount)
+		})
+	}
+}
+
+// A hidden SDK retry or sleep would delay the next batch beyond Retry-After.
+// Exercise the real queue with one full batch and a trailing final.
+func TestUsageOTLPThrottleAcrossBatches(t *testing.T) {
+	for _, status := range []int{429, 503} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				var attempts []time.Duration
+				client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					attempts = append(attempts, time.Since(start))
+					drainRequest(t, req)
+					w := httptest.NewRecorder()
+					w.Header().Set("Content-Type", "application/x-protobuf")
+					if len(attempts) == 1 {
+						w.Header().Set("Retry-After", "3")
+						w.WriteHeader(status)
+					}
+					return w.Result(), nil
+				})}
+				sink, err := New("https://collector.invalid/v1/logs", fakePublicKey, client)
+				require.NoError(t, err)
+				exporter := usage.NewExporter(sink, nil)
+				r := recordFixture(t)
+				for range 33 {
+					require.True(t, exporter.Offer(r))
+				}
+				exporter.Seal()
+				exporter.Close(t.Context())
+				require.Equal(t, []time.Duration{0, 3 * time.Second}, attempts)
+			})
 		})
 	}
 }
@@ -362,6 +531,8 @@ func TestUsageOTLPBounds(t *testing.T) {
 }
 
 func TestUsageOTLPWorstCaseBatch(t *testing.T) {
+	t.Setenv("OTEL_SERVICE_NAME", "")
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "")
 	ch := make(chan receivedRequest, 1)
 	server, client := receiver(t, captureRequest(ch))
 	r := recordFixture(t)
