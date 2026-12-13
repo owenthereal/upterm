@@ -31,7 +31,7 @@ func (t *usageTracker) configureReporting(identity *usage.Identity, output usage
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.adopted || t.stopped || t.sealed || t.schedulerDone != nil {
+	if t.adopted || t.stoppedAt.Load() != nil || t.sealed || t.schedulerDone != nil {
 		return false
 	}
 	if identity == nil || output == nil {
@@ -243,7 +243,7 @@ type serverUsage struct {
 
 func (u *serverUsage) beginStop() {
 	if u != nil {
-		u.reporting.BeginStop(time.Now())
+		u.reporting.BeginStop(u.tracker.stopAt(time.Now()))
 	}
 }
 func (u *serverUsage) seal() {

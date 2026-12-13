@@ -28,6 +28,7 @@ const (
 type registrationUsage struct {
 	metrics                               *usageMetrics
 	cutoff                                *atomic.Pointer[time.Time]
+	stoppedAt                             *atomic.Pointer[time.Time]
 	clock                                 func() time.Time
 	onEnded                               func()
 	reporting                             *registrationReporting
@@ -332,6 +333,13 @@ type registrationTransition struct {
 func (r *registrationUsage) retireLocked(reason string, now time.Time) registrationTransition {
 	if r.retired {
 		return registrationTransition{}
+	}
+	// Shutdown can be observed before ordinary authority retirement. It
+	// supplies the cause, never an earlier retirement time or admission cutoff.
+	if r.stoppedAt != nil {
+		if stopped := r.stoppedAt.Load(); stopped != nil && !now.Before(*stopped) {
+			reason = "shutdown"
+		}
 	}
 	r.retired, r.retiredAt = true, now
 	r.endReason = usageEndReason(reason)

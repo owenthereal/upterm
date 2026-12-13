@@ -19,7 +19,6 @@ type usageTracker struct {
 	mu            sync.Mutex
 	registrations map[*localHome]*registrationUsage
 	bindings      map[string]*usageBinding
-	stopped       bool
 	sealed        bool
 	adopted       bool
 	identity      *usage.Identity
@@ -29,6 +28,7 @@ type usageTracker struct {
 	schedulerDone chan struct{}
 	sealDone      chan struct{}
 	cutoff        atomic.Pointer[time.Time]
+	stoppedAt     atomic.Pointer[time.Time]
 }
 
 type usageBinding struct {
@@ -56,11 +56,12 @@ func (t *usageTracker) adopt(h *localHome, now time.Time) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.stopped || t.sealed {
+	if t.stoppedAt.Load() != nil || t.sealed {
 		return
 	}
 	r := newRegistrationUsage(t.metrics, now)
 	r.cutoff = &t.cutoff
+	r.stoppedAt = &t.stoppedAt
 	t.adopted = true
 	if t.identity != nil && t.output != nil {
 		r.summarize = true
@@ -72,20 +73,17 @@ func (t *usageTracker) adopt(h *localHome, now time.Time) {
 	t.wakeScheduler()
 }
 
-func (t *usageTracker) stop() {
+// stop records provenance only. Real authority retirement, reference admission,
+// and serving deadlines remain owned by their existing lifecycle paths. The
+// shared timestamp avoids visiting homes or waiting on registration locks.
+func (t *usageTracker) stop() { t.stopAt(time.Now()) }
+
+func (t *usageTracker) stopAt(now time.Time) time.Time {
 	if t == nil {
-		return
+		return now
 	}
-	t.mu.Lock()
-	t.stopped = true
-	homes := make([]*localHome, 0, len(t.registrations))
-	for h := range t.registrations {
-		homes = append(homes, h)
-	}
-	t.mu.Unlock()
-	for _, h := range homes {
-		h.retire("shutdown")
-	}
+	t.stoppedAt.CompareAndSwap(nil, &now)
+	return *t.stoppedAt.Load()
 }
 
 func (t *usageTracker) publish(id string, h *localHome) *usageBinding {

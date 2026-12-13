@@ -766,13 +766,13 @@ If an existing configuration value contains a literal `${`, escape it as `$${`.
 Self-hosted `uptermd` instances expose aggregate usage metrics through the
 existing `--metric-addr` endpoint. Pseudonymous host registration summaries
 are **off by default**. Enable them only when you want to send measurement
-records to an explicitly configured Sentry OTLP Logs project:
+records to an explicitly configured Sentry OTLP Logs project.
 
 | Option | Environment variable | Meaning |
 | --- | --- | --- |
-| `--usage-reporting` | `UPTERMD_USAGE_REPORTING` | Enable summaries; default `false`. |
+| `--usage-reporting` | `UPTERMD_USAGE_REPORTING` | Enable summaries. Default `false`. |
 | `--usage-scope` | `UPTERMD_USAGE_SCOPE` | Required deployment scope. |
-| `--usage-region` | `UPTERMD_USAGE_REGION` | Optional region; default `unknown`. |
+| `--usage-region` | `UPTERMD_USAGE_REGION` | Optional region. Default `unknown`. |
 | `--usage-hmac-key-file` | `UPTERMD_USAGE_HMAC_KEY_FILE` | File containing the dedicated measurement key. |
 | `--usage-otlp-endpoint` | `UPTERMD_USAGE_OTLP_ENDPOINT` | Required HTTPS project OTLP Logs endpoint. |
 | `--usage-otlp-key-file` | `UPTERMD_USAGE_OTLP_KEY_FILE` | File containing the explicit Sentry project client key. |
@@ -792,11 +792,11 @@ never expanded. Runtime secret injection works without a shell or a mount.
 Use a dedicated, cryptographically random **32-byte HMAC key**, encoded once
 with standard base64. Supply the project client key literally. Each input is
 limited to 4 KiB before removing one trailing LF or CRLF. Share the measurement
-key only among relays in the same scope; rotate it when measurements should
+key only among relays in the same scope. Rotate it when measurements should
 no longer link. Never reuse SSH keys, project credentials or a diagnostic DSN
 as the measurement key. An explicitly supplied OTLP project key may match the
 public key in your diagnostic DSN. `--sentry-dsn`, `SENTRY_DSN` and
-`UPTERMD_SENTRY_DSN` control diagnostics independently: none enables summaries
+`UPTERMD_SENTRY_DSN` control diagnostics independently. None enables summaries
 or supplies an OTLP key. Invalid reporting configuration produces one fixed
 warning and invalid configuration health while the relay continues serving.
 
@@ -804,11 +804,11 @@ Summaries contain cumulative payload, guest and channel counts, timing,
 peaks, completeness and scoped pseudonyms for each adopted host registration.
 They include a final even for a host with no guests. A 15-minute check attempts
 a checkpoint only after at least 10,000,000 additional payload bytes. Units
-are decimal: MB = 1,000,000 bytes and GB = 1,000,000,000 bytes. Guest exposure
-counts use strict crossings above 1, 5 and 10 GB. These measurements never
-limit admission or forwarding.
+are decimal. One MB is 1,000,000 bytes and one GB is 1,000,000,000 bytes.
+Guest exposure counts use strict crossings above 1, 5 and 10 GB. These
+measurements never limit admission or forwarding.
 
-Transport stream bytes and guest payload are separate views; do not add them.
+Transport stream bytes and guest payload are separate views. Do not add them.
 Guest payload counts successful channel writes once at the serving home,
 including stderr. Shared SSH listeners cannot reliably distinguish native SSH
 from bridged WebSocket guests, so that ingress remains unknown. WebSocket
@@ -816,14 +816,16 @@ stream metrics can overlap the SSH bridge's stream metrics. Early bytes sent
 before a successful shell, exec or SFTP reply is observed remain unclassified.
 
 Records omit IPs, raw session/account identities, keys, commands, filenames,
-destinations and payload. They are pseudonymous, not anonymous: timing can
-still correlate with other logs. Restrict access and retention accordingly.
+destinations and payload. The records use pseudonyms, but timing can correlate
+those pseudonyms with other logs. They are not anonymous. Restrict access and
+retention accordingly.
 Delivery uses one bounded queue (256 records, 512 KiB accounted storage) and
 one batch of at most 32 records and 128 KiB before compression. Finals take
-priority; network failures, overload and process loss can drop records. There
-is no disk spool or replay. Shutdown freezes unfinished records as incomplete
-and shares the existing shutdown/diagnostic flush budget. Endpoint
-acknowledgement does not prove later ingestion or retrieval; these summaries
+priority. Network failures, overload and process loss can drop records. There
+is no disk spool or replay. During shutdown, guests drain under the existing
+serving lifecycle. The accounting cutoff marks unfinished records incomplete.
+Delivery shares the existing shutdown and diagnostic flush budget. Endpoint
+acknowledgement does not prove later ingestion or retrieval. These summaries
 are unsuitable for billing or enforcement.
 
 Set `--usage-reporting=false` or `UPTERMD_USAGE_REPORTING=false` to disable

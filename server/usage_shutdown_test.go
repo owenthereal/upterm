@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -249,5 +250,306 @@ func TestUsageShutdownFailureBeforeNetwork(t *testing.T) {
 	s := &Server{Logger: slog.New(slog.DiscardHandler), Extensions: Extensions{Lifecycle: &shutdownUsageLifecycle{start: func(context.Context) error { return original }}}}
 	require.NotPanics(t, func() {
 		require.ErrorIs(t, s.ServeListeners(usage.WithReporting(context.Background(), reporting), Listeners{}), original)
+	})
+}
+
+// A registration mutex may be busy with a writer. Observing shutdown cannot
+// visit registrations (or their authority locks) ahead of the sshd deadline.
+func TestUsageShutdownStopDoesNotVisitRegistrations(t *testing.T) {
+	tracker, _, _, now := reportingFixture(t, false)
+	home, registration := reportingAdopt(t, tracker, now)
+	registration.mu.Lock()
+	tracker.mu.Lock()
+	done := make(chan struct{})
+	go func() { tracker.stop(); close(done) }()
+	stoppedWithoutVisit := false
+	select {
+	case <-done:
+		stoppedWithoutVisit = true
+	case <-time.After(time.Second):
+	}
+	tracker.mu.Unlock()
+	registration.mu.Unlock()
+	<-done
+	require.True(t, stoppedWithoutVisit, "telemetry stop waited for a registration before the serving budget could start")
+	require.True(t, home.Held())
+}
+
+func TestUsageShutdownRetirementTimes(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		for _, earlierSpecific := range []bool{false, true} {
+			name := map[bool]string{false: "off", true: "on"}[enabled] + "/" + map[bool]string{false: "shutdown first", true: "specific cause first"}[earlierSpecific]
+			t.Run(name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					tracker, output, _, adopted := reportingFixture(t, enabled)
+					home, registration := reportingAdopt(t, tracker, adopted)
+					guest := registrationGuest(t, registration, adopted)
+					guest.credit(usageHostToGuest, usageUnknown, 11)
+					time.Sleep(2 * time.Second)
+					if earlierSpecific {
+						home.retire("forward_cancel")
+					}
+					time.Sleep(3 * time.Second)
+					tracker.stop() // t=5: provenance, not the retirement/ref-admission boundary.
+					require.Equal(t, !earlierSpecific, home.Held())
+					time.Sleep(2 * time.Second)
+					tracker.stop() // t=7: must not move the first observation.
+					guest.credit(usageHostToGuest, usageUnknown, 13)
+					time.Sleep(2 * time.Second)
+					if !earlierSpecific {
+						pin := registration.reserve()
+						require.NotNil(t, pin, "still-held registration remains open until ordinary retirement")
+						pin.release()
+						require.Equal(t, 9*time.Second, registration.totals().ActiveDuration)
+					}
+					home.retire("host_disconnect") // t=9: the actual authority retirement.
+					require.False(t, home.Held())
+					require.Nil(t, registration.reserve())
+					expectedRetirement := adopted.Add(9 * time.Second)
+					expectedCause := "shutdown"
+					if earlierSpecific {
+						expectedRetirement = adopted.Add(2 * time.Second)
+						expectedCause = "forward_cancel"
+					}
+					registration.mu.Lock()
+					retiredAt, reason := registration.retiredAt, registration.endReason
+					registration.mu.Unlock()
+					require.Equal(t, expectedRetirement, retiredAt)
+					require.Equal(t, expectedCause, reason)
+					require.Empty(t, output.snapshot(), "a live guest still owns the final")
+					time.Sleep(4 * time.Second)
+					guest.credit(usageHostToGuest, usageUnknown, 17)
+					guest.exit(time.Now()) // t=13: the distinct final observation.
+					tracker.seal(time.Now())
+					require.Equal(t, uint64(41), registration.totals().Bytes)
+					require.Equal(t, expectedRetirement.Sub(adopted), registration.totals().ActiveDuration)
+					if enabled {
+						records := output.snapshot()
+						require.Len(t, records, 1)
+						require.Equal(t, expectedRetirement.UTC(), records[0].RetiredAt)
+						require.Equal(t, adopted.Add(13*time.Second).UTC(), records[0].ObservedAt)
+						require.Equal(t, expectedCause, records[0].EndReason)
+						require.Equal(t, "complete_so_far", records[0].Completeness)
+						require.Equal(t, uint64(41), records[0].Bytes)
+						require.Zero(t, records[0].CurrentGuests)
+					} else {
+						require.Empty(t, output.snapshot())
+					}
+				})
+			})
+		}
+	}
+}
+
+// The real gated home watches Home.Done and closes the forwarding upstream
+// on ordinary retirement. A telemetry stop must not trigger that watcher.
+func TestUsageShutdownLiveGatedGuest(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(map[bool]string{false: "off", true: "on"}[enabled], func(t *testing.T) {
+			var reporting *usage.Reporting
+			var sink *shutdownUsageSink
+			if enabled {
+				reporting, sink = shutdownUsageReporting(t)
+			}
+			var tracker *usageTracker
+			var registration *registrationUsage
+			home := newHopGateFixtureFor(t, sessionRoute, func(p *sshProxy) {
+				registration, _ = usageRouteBinding(t, p, func(found *usageTracker) {
+					tracker = found
+					if enabled {
+						require.True(t, tracker.configureReporting(reporting.Identity, reporting.Start(tracker.metrics)))
+					}
+				})
+			})
+			t.Cleanup(func() { tracker.seal(time.Now()); reporting.Seal() })
+			_, addr, _, signer := stockTestProxy(t, 4*time.Second, &stockTestDialer{addr: home.addr}, func(p *sshProxy) {
+				p.NodeAddr, p.NodeID = "ingress:2222", "ingress-machine"
+				p.SessionManager, p.listener = home.proxy.SessionManager, listenerPublic
+				p.HopSigners = []ssh.Signer{home.authority}
+				p.RefuseLegacyHops, p.authorities = true, &gateFixtureRegistry{}
+			})
+			raw, err := net.DialTimeout("tcp", addr, time.Second)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = raw.Close() })
+			require.NoError(t, raw.SetDeadline(time.Now().Add(5*time.Second)))
+			conn, channels, requests, err := ssh.NewClientConn(raw, addr, &ssh.ClientConfig{User: home.route, Auth: []ssh.AuthMethod{ssh.PublicKeys(home.guest)}, HostKeyCallback: ssh.FixedHostKey(signer.PublicKey())})
+			require.NoError(t, err)
+			client := ssh.NewClient(conn, channels, requests)
+			t.Cleanup(func() { _ = client.Close() })
+			channel, channelRequests, err := client.OpenChannel("session", nil)
+			require.NoError(t, err)
+			go ssh.DiscardRequests(channelRequests)
+			usageDeliver(t, channel, channel, 11)
+			require.Eventually(t, func() bool { return registration.totals().Bytes == 22 }, time.Second, time.Millisecond)
+			tracker.stop()
+			reporting.BeginStop(time.Now())
+			require.True(t, home.home.Held(), "telemetry revoked the real gated home")
+			select {
+			case <-home.home.Done():
+				t.Fatal("telemetry closed the gated home")
+			default:
+			}
+			usageDeliver(t, channel, channel, 13)
+			require.Eventually(t, func() bool { return registration.totals().Bytes == 48 }, time.Second, time.Millisecond)
+			require.Equal(t, uint64(1), registration.totals().CurrentGuests)
+			if enabled {
+				require.Empty(t, sink.snapshot())
+			}
+			home.home.retire("host_disconnect") // The normal Home.Done retirement path.
+			require.False(t, home.home.Held())
+			gone := make(chan error, 1)
+			go func() { gone <- client.Wait() }()
+			select {
+			case <-gone:
+			case <-time.After(time.Second):
+				t.Fatal("ordinary retirement did not close the real guest")
+			}
+			require.Eventually(t, func() bool { return registration.totals().CurrentGuests == 0 }, time.Second, time.Millisecond)
+			tracker.seal(time.Now())
+			reporting.Seal()
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			reporting.Close(ctx)
+			require.Equal(t, uint64(48), registration.totals().Bytes)
+			if enabled {
+				records := sink.snapshot()
+				require.Len(t, records, 1)
+				require.Equal(t, "shutdown", records[0].EndReason)
+				require.Equal(t, "complete_so_far", records[0].Completeness)
+				require.Equal(t, uint64(48), records[0].Bytes)
+				require.Zero(t, records[0].CurrentGuests)
+				snapshot := records[0]
+				tracker.stop()
+				tracker.seal(time.Now())
+				require.Equal(t, snapshot, sink.snapshot()[0])
+			}
+		})
+	}
+}
+
+// The original sshd deadline includes live store work. Telemetry observes the
+// stop immediately, but neither retires that work's authority nor changes the
+// deadline while the ordinary owner retires and its guest drains.
+func TestUsageShutdownSSHDBudget(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(map[bool]string{false: "off", true: "on"}[enabled], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tracker, output, _, adopted := reportingFixture(t, enabled)
+				home, registration := reportingAdopt(t, tracker, adopted)
+				guest := registrationGuest(t, registration, adopted)
+				work := newSSHSessionWork()
+				ref, ok := work.enter()
+				require.True(t, ok)
+				defer ref.done()
+				daemon := &sshd{usage: tracker, work: work}
+				done := make(chan error, 1)
+				go func() { done <- daemon.Shutdown() }()
+				synctest.Wait()
+				require.True(t, home.Held())
+				require.Equal(t, adopted, time.Now())
+				time.Sleep(300 * time.Millisecond)
+				guest.credit(usageHostToGuest, usageUnknown, 13)
+				require.True(t, home.Held())
+				time.Sleep(300 * time.Millisecond)
+				home.retire("host_disconnect")
+				require.False(t, home.Held())
+				time.Sleep(200 * time.Millisecond)
+				guest.credit(usageHostToGuest, usageUnknown, 17)
+				guest.exit(time.Now())
+				select {
+				case <-done:
+					t.Fatal("sshd bypassed its pending store-work deadline")
+				default:
+				}
+				time.Sleep(200 * time.Millisecond)
+				synctest.Wait()
+				require.ErrorIs(t, <-done, context.DeadlineExceeded)
+				require.Equal(t, time.Second, time.Since(adopted))
+				require.ErrorIs(t, daemon.Shutdown(), context.DeadlineExceeded)
+				require.Equal(t, time.Second, time.Since(adopted), "repeat stop gets no extra budget")
+				tracker.seal(time.Now())
+				require.Equal(t, uint64(30), registration.totals().Bytes)
+				require.Equal(t, 600*time.Millisecond, registration.totals().ActiveDuration)
+				if enabled {
+					records := output.snapshot()
+					require.Len(t, records, 1)
+					require.Equal(t, "shutdown", records[0].EndReason)
+					require.Equal(t, "complete_so_far", records[0].Completeness)
+					require.Equal(t, adopted.Add(600*time.Millisecond).UTC(), records[0].RetiredAt)
+					require.Equal(t, adopted.Add(800*time.Millisecond).UTC(), records[0].ObservedAt)
+				} else {
+					require.Empty(t, output.snapshot())
+				}
+			})
+		})
+	}
+}
+
+func TestUsageShutdownCutoffBeforeRetirement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tracker, output, metrics, adopted := reportingFixture(t, true)
+		home, registration := reportingAdopt(t, tracker, adopted)
+		guest := registrationGuest(t, registration, adopted)
+		guest.credit(usageHostToGuest, usageUnknown, 11)
+		time.Sleep(5 * time.Second)
+		tracker.stop()
+		time.Sleep(time.Second)
+		time.Sleep(time.Second)
+		tracker.stop()
+		time.Sleep(time.Second)
+		tracker.seal(time.Now()) // t=8: cutoff wins before normal retirement.
+		require.True(t, home.Held())
+		records := output.snapshot()
+		require.Len(t, records, 1)
+		final := records[0]
+		require.Equal(t, "incomplete", final.Completeness)
+		require.Equal(t, "shutdown", final.EndReason)
+		require.Equal(t, adopted.Add(8*time.Second).UTC(), final.RetiredAt)
+		require.Equal(t, final.RetiredAt, final.ObservedAt)
+		require.Equal(t, 8*time.Second, final.ActiveDuration)
+		require.Equal(t, uint64(1), final.CurrentGuests)
+		time.Sleep(time.Second)
+		home.retire("host_disconnect") // t=9: serving retirement still owns authority.
+		require.False(t, home.Held())
+		time.Sleep(4 * time.Second)
+		guest.credit(usageHostToGuest, usageUnknown, 17)
+		guest.exit(time.Now()) // t=13 cannot repair the incomplete immutable final.
+		require.Equal(t, final, output.snapshot()[0])
+		require.Equal(t, uint64(11), registration.totals().Bytes)
+		require.Equal(t, float64(17), registrationMetric(t, metrics, "late_bytes_total", nil))
+	})
+}
+
+// Retirement can be observed before a repeated stop but reach accounting
+// afterwards. The first stop still owns provenance; its time is not retirement.
+func TestUsageShutdownFirstStopWins(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tracker, _, _, adopted := reportingFixture(t, false)
+		_, registration := reportingAdopt(t, tracker, adopted)
+		time.Sleep(5 * time.Second)
+		tracker.stop()
+		time.Sleep(time.Second)
+		observedRetirement := time.Now()
+		time.Sleep(time.Second)
+		tracker.stop()
+		registration.retire("host_disconnect", observedRetirement)
+		require.Equal(t, "shutdown", registration.endReason)
+		require.Equal(t, observedRetirement, registration.retiredAt)
+		require.Equal(t, 6*time.Second, registration.totals().ActiveDuration)
+	})
+}
+
+func TestUsageShutdownFirstStopSetsDeliveryDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tracker, _, _, started := reportingFixture(t, false)
+		reporting, _ := shutdownUsageReporting(t)
+		require.True(t, tracker.configureReporting(reporting.Identity, reporting.Start(tracker.metrics)))
+		run := &serverUsage{tracker: tracker, reporting: reporting}
+		tracker.stop()
+		time.Sleep(5 * time.Second)
+		run.beginStop() // A later cancellation callback cannot restart the budget.
+		reporting.Close(context.Background())
+		run.seal()
+		require.Equal(t, 13*time.Second, time.Since(started))
 	})
 }

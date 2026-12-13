@@ -847,8 +847,19 @@ func TestUsageBindingShutdownCause(t *testing.T) {
 	reg, r := f.adopt()
 	raw := f.dial(f.bind(reg))
 	f.tracker.stop()
-	require.False(t, reg.home.Held())
+	require.True(t, reg.home.Held(), "telemetry stop must not retire serving authority")
+	select {
+	case <-reg.home.Done():
+		t.Fatal("telemetry closed real Home.Done")
+	default:
+	}
 	f.daemon.sessions.end(reg)
+	require.False(t, reg.home.Held(), "ordinary retirement must still revoke authority")
+	select {
+	case <-reg.home.Done():
+	default:
+		t.Fatal("ordinary retirement left Home.Done open")
+	}
 	r.mu.Lock()
 	reason := r.endReason
 	r.mu.Unlock()

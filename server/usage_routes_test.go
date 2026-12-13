@@ -50,7 +50,7 @@ func TestUsageRoutesOneHome(t *testing.T) {
 // usageRouteBinding attaches an adopted home to a real exclusive local memory
 // socket. Its raw bridge reaches the contract SSH host without adding a second
 // SSH termination or any usage observer of its own.
-func usageRouteBinding(t *testing.T, p *sshProxy) (*registrationUsage, *prometheus.Registry) {
+func usageRouteBinding(t *testing.T, p *sshProxy, options ...func(*usageTracker)) (*registrationUsage, *prometheus.Registry) {
 	t.Helper()
 	metrics, reg := newTestMetrics(t)
 	provider := &MemoryProvider{}
@@ -58,6 +58,9 @@ func usageRouteBinding(t *testing.T, p *sshProxy) (*registrationUsage, *promethe
 	sessions := provider.Session()
 	home := p.authorities.(*gateFixtureRegistry).current.Load()
 	tracker := newUsageTracker(newUsageMetrics(metrics), sessions)
+	for _, option := range options {
+		option(tracker)
+	}
 	tracker.adopt(home, time.Now())
 	binding := tracker.publish(home.Ref().RoutingID, home)
 	ln, err := sessions.Listen(home.Ref().RoutingID)
