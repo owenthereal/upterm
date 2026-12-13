@@ -818,18 +818,27 @@ With only a WebSocket listener, the relay can measure transport bytes. Guest
 SSH channels bypass the relay's payload accounting, so its registration
 summaries carry the `incomplete` flag even when the guest count is zero.
 
-Records omit IPs, raw session/account identities, keys, commands, filenames,
-destinations and payload. The records use pseudonyms, but timing can correlate
-those pseudonyms with other logs. They are not anonymous. Restrict access and
-retention accordingly.
+The summary fields use pseudonyms and omit IPs, raw session or account IDs,
+keys, commands, filenames, destinations and payload. Timing can still correlate
+a summary with other logs.
+
+When reporting is enabled, the OpenTelemetry Go HTTP logs exporter sends
+the summaries to the configured usage endpoint. The same request includes
+resource labels set by the operator through `OTEL_SERVICE_NAME` and
+`OTEL_RESOURCE_ATTRIBUTES`. For example, `OTEL_SERVICE_NAME=west-relay`
+adds `service.name=west-relay` to the batch. Choose label values suitable
+for everyone with access to that project.
+
 Delivery uses one bounded queue (256 records, 512 KiB accounted storage) and
 one batch of at most 32 records and 128 KiB before compression. Finals take
 priority. Network failures, overload and process loss can drop records. There
 is no disk spool or replay. During shutdown, guests drain under the existing
 serving lifecycle. The accounting cutoff marks unfinished records incomplete.
-Delivery shares the existing shutdown and diagnostic flush budget. Endpoint
-acknowledgement does not prove later ingestion or retrieval. These summaries
-are unsuitable for billing or enforcement.
+Delivery shares the existing shutdown and diagnostic flush budget. A fully
+acknowledged batch counts as accepted by the endpoint. A partial or ambiguous
+response leaves delivery of the entire batch unconfirmed. Use records retrieved
+from the project to determine which summaries arrived. These summaries are
+unsuitable for billing or enforcement.
 
 Set `--usage-reporting=false` or `UPTERMD_USAGE_REPORTING=false` to disable
 summaries. Aggregate metrics and independently configured diagnostics remain
