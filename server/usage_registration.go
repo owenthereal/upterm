@@ -27,7 +27,7 @@ const (
 // summarize and clock are set at adoption, before publishing the registration.
 type registrationUsage struct {
 	metrics                               *usageMetrics
-	cutoff                                *atomic.Pointer[time.Time]
+	cutoff                                *atomic.Pointer[usageCutoff]
 	stoppedAt                             *atomic.Pointer[time.Time]
 	clock                                 func() time.Time
 	onEnded                               func()
@@ -173,6 +173,7 @@ func (g *guestUsage) credit(dir usageDirection, kind usageCategory, n int) {
 		r.metrics.unresolvedBytes.Add(float64(n))
 		return
 	}
+	writtenAt := r.clock()
 	if r.accountingClosed() {
 		r.mu.Unlock()
 		r.metrics.lateBytes.Add(float64(n))
@@ -183,7 +184,6 @@ func (g *guestUsage) credit(dir usageDirection, kind usageCategory, n int) {
 	r.total.Bytes += bytes
 	r.total.PayloadBytes[dir][kind] += bytes
 	r.total.MaxGuestBytes = max(r.total.MaxGuestBytes, g.bytes)
-	writtenAt := r.clock()
 	r.observeLocked(writtenAt)
 	minute := writtenAt.UTC().Truncate(time.Minute)
 	if !minute.Equal(r.minute) {
@@ -265,7 +265,12 @@ func (r *registrationUsage) retireUsage(reason string, now time.Time) registrati
 	}
 	r.mu.Lock()
 	var transition registrationTransition
-	if cutoff := r.cutoffTime(); cutoff != nil {
+	var observed time.Time
+	if r.refs == 0 && !r.finished {
+		observed = r.snapshotTimeLocked(now)
+	}
+	if barrier := r.cutoffBarrier(); barrier != nil {
+		cutoff := barrier.timestamp()
 		transition = r.freezeLocked(*cutoff)
 		if transition.retired && !now.After(*cutoff) {
 			// This callback closed accounting, and the home observed actual
@@ -274,7 +279,7 @@ func (r *registrationUsage) retireUsage(reason string, now time.Time) registrati
 			transition.activeDuration = r.total.ActiveDuration
 		}
 	} else {
-		transition = r.retireLocked(reason, now)
+		transition = r.retireLocked(reason, now, observed)
 	}
 	r.mu.Unlock()
 	return registrationObservation{registration: r, transition: transition}
@@ -325,20 +330,25 @@ func (r *registrationUsage) observeLocked(at time.Time) time.Time {
 }
 
 func (r *registrationUsage) snapshotTimeLocked(at time.Time) time.Time {
-	r.observeLocked(at)
-	return r.observeLocked(r.clock())
+	if sampled := r.clock(); sampled.After(at) {
+		at = sampled
+	}
+	if r.observedThrough.After(at) {
+		return r.observedThrough
+	}
+	return at
 }
 
 // A producer linearizes at this load while holding its registration lock.
 // Seal publishes once, then joins mutations already past that boundary by
 // acquiring each registration lock before constructing the final snapshots.
-func (r *registrationUsage) cutoffTime() *time.Time {
+func (r *registrationUsage) cutoffBarrier() *usageCutoff {
 	if r.cutoff == nil {
 		return nil
 	}
 	return r.cutoff.Load()
 }
-func (r *registrationUsage) accountingClosed() bool { return r.frozen || r.cutoffTime() != nil }
+func (r *registrationUsage) accountingClosed() bool { return r.frozen || r.cutoffBarrier() != nil }
 
 func (r *registrationUsage) totals() usage.Totals {
 	r.mu.Lock()
@@ -372,7 +382,7 @@ func (r *registrationUsage) setRetirementLocked(reason string, now time.Time) {
 	r.total.ActiveDuration = now.Sub(r.adopted)
 }
 
-func (r *registrationUsage) retireLocked(reason string, now time.Time) registrationTransition {
+func (r *registrationUsage) retireLocked(reason string, now, observed time.Time) registrationTransition {
 	if r.retired || r.frozen {
 		return registrationTransition{}
 	}
@@ -380,7 +390,7 @@ func (r *registrationUsage) retireLocked(reason string, now time.Time) registrat
 	transition := registrationTransition{retired: true, activeDuration: r.total.ActiveDuration}
 	if r.refs == 0 {
 		r.finished = true
-		r.finishedAt = r.snapshotTimeLocked(now)
+		r.finishedAt = observed
 		transition.ended = true
 	} else {
 		transition.drainingDelta = 1
@@ -389,11 +399,15 @@ func (r *registrationUsage) retireLocked(reason string, now time.Time) registrat
 }
 
 func (r *registrationUsage) finishLocked(now time.Time) registrationTransition {
-	if !r.retired || r.finished || r.refs != 0 || !r.frozen && r.cutoffTime() != nil {
+	if !r.retired || r.finished || r.refs != 0 {
+		return registrationTransition{}
+	}
+	observed := r.snapshotTimeLocked(now)
+	if r.accountingClosed() {
 		return registrationTransition{}
 	}
 	r.finished = true
-	r.finishedAt = r.snapshotTimeLocked(now)
+	r.finishedAt = observed
 	return registrationTransition{ended: true, drainingDelta: -1}
 }
 

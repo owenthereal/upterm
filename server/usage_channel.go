@@ -72,13 +72,16 @@ func (c *channelUsage) acceptedRequest(req *ssh.Request, awaited, ok bool) {
 	if g.exited || g.unresolved || g.lateOnly || r.accountingClosed() || c.category.Load() != uint32(usageUnknown) {
 		return
 	}
-	c.category.Store(uint32(kind))
 	if !r.total.HasFirstUse {
-		r.total.HasFirstUse = true
 		observed := r.clock()
+		if r.accountingClosed() {
+			return
+		}
+		r.total.HasFirstUse = true
 		r.observeLocked(observed)
 		r.total.FirstUseDelay = observed.Sub(r.adopted)
 	}
+	c.category.Store(uint32(kind))
 }
 
 func (c *channelUsage) writer(w io.Writer, dir usageDirection) io.Writer {

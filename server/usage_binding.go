@@ -27,7 +27,7 @@ type usageTracker struct {
 	schedulerStop chan struct{}
 	schedulerDone chan struct{}
 	sealDone      chan struct{}
-	cutoff        atomic.Pointer[time.Time]
+	cutoff        atomic.Pointer[usageCutoff]
 	stoppedAt     atomic.Pointer[time.Time]
 }
 

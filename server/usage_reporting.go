@@ -119,7 +119,12 @@ func (r *registrationUsage) checkpoint(now time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	r.mu.Lock()
-	if r.finished || r.accountingClosed() || now.Before(p.nextDue) {
+	if r.finished || now.Before(p.nextDue) {
+		r.mu.Unlock()
+		return
+	}
+	observed := r.snapshotTimeLocked(now)
+	if r.accountingClosed() {
 		r.mu.Unlock()
 		return
 	}
@@ -131,7 +136,7 @@ func (r *registrationUsage) checkpoint(now time.Time) {
 		return
 	}
 	p.checkpointBytes = r.total.Bytes
-	record := r.recordLocked("checkpoint", r.snapshotTimeLocked(now))
+	record := r.recordLocked("checkpoint", r.observeLocked(observed))
 	r.mu.Unlock()
 	r.offer(record)
 }
@@ -192,6 +197,22 @@ func (r *registrationUsage) finishReporting() {
 	p.finalOffered = true
 }
 
+// The pointer closes admissions. Sample its common timestamp only after the
+// pointer is visible, so accepted events cannot be later than the cutoff.
+type usageCutoff struct {
+	timestamp func() *time.Time
+}
+
+func newUsageCutoff(earliest time.Time) *usageCutoff {
+	return &usageCutoff{timestamp: sync.OnceValue(func() *time.Time {
+		observed := time.Now()
+		if observed.Before(earliest) {
+			observed = earliest
+		}
+		return &observed
+	})}
+}
+
 // seal closes accounting admissions, stops the only scheduler and freezes
 // unfinished registrations. It does not revoke homes or close serving work.
 // Keeping a registration in the live set through its synchronous local offer
@@ -208,9 +229,8 @@ func (t *usageTracker) seal(now time.Time) {
 		return
 	}
 	t.sealed = true
-	cutoff := now
-	t.cutoff.CompareAndSwap(nil, &cutoff)
-	now = *t.cutoff.Load()
+	t.cutoff.CompareAndSwap(nil, newUsageCutoff(now))
+	now = *t.cutoff.Load().timestamp()
 	t.sealDone = make(chan struct{})
 	if t.schedulerStop != nil {
 		close(t.schedulerStop)

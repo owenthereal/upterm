@@ -151,7 +151,7 @@ func TestUsageShutdownCutoffLatch(t *testing.T) {
 	ga.credit(usageHostToGuest, usageUnknown, 11)
 	gb.credit(usageHostToGuest, usageUnknown, 23)
 	cutoff := now.Add(time.Second)
-	tracker.cutoff.Store(&cutoff)
+	tracker.cutoff.Store(&usageCutoff{timestamp: func() *time.Time { return &cutoff }})
 	ga.credit(usageHostToGuest, usageUnknown, 31)
 	gb.credit(usageHostToGuest, usageUnknown, 47)
 	require.Equal(t, uint64(11), a.totals().Bytes)
@@ -588,35 +588,7 @@ func TestUsageShutdownRetirementWire(t *testing.T) {
 				g.exit(time.Now())
 			})
 
-			body := make(chan []byte, 1)
-			receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				compressed, err := io.ReadAll(req.Body)
-				if err != nil {
-					http.Error(w, "read failed", http.StatusBadRequest)
-					return
-				}
-				body <- compressed
-				w.Header().Set("Content-Type", "application/x-protobuf")
-			}))
-			defer receiver.Close()
-			sink, err := sentryotlp.New(receiver.URL, "syntheticPublicKey", receiver.Client())
-			require.NoError(t, err)
-			require.Equal(t, 1, sink.Send(t.Context(), records).Accepted)
-			reader, err := gzip.NewReader(bytes.NewReader(<-body))
-			require.NoError(t, err)
-			wire, err := io.ReadAll(reader)
-			require.NoError(t, err)
-			require.NoError(t, reader.Close())
-			var batch collector.ExportLogsServiceRequest
-			require.NoError(t, proto.Unmarshal(wire, &batch))
-			require.Len(t, batch.ResourceLogs, 1)
-			require.Len(t, batch.ResourceLogs[0].ScopeLogs, 1)
-			logs := batch.ResourceLogs[0].ScopeLogs[0].LogRecords
-			require.Len(t, logs, 1)
-			fields := make(map[string]string)
-			for _, attr := range logs[0].Attributes {
-				fields[attr.Key] = attr.Value.GetStringValue()
-			}
+			fields := shutdownWireFields(t, records)
 			require.Equal(t, cutoff.UTC().Format(time.RFC3339Nano), fields["observed_at"])
 			require.Equal(t, "incomplete", fields["completeness"])
 			if known {
@@ -628,6 +600,40 @@ func TestUsageShutdownRetirementWire(t *testing.T) {
 			}
 		})
 	}
+}
+
+func shutdownWireFields(t *testing.T, records []usage.Record) map[string]string {
+	t.Helper()
+	body := make(chan []byte, 1)
+	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		compressed, err := io.ReadAll(req.Body)
+		if err != nil {
+			http.Error(w, "read failed", http.StatusBadRequest)
+			return
+		}
+		body <- compressed
+		w.Header().Set("Content-Type", "application/x-protobuf")
+	}))
+	defer receiver.Close()
+	sink, err := sentryotlp.New(receiver.URL, "syntheticPublicKey", receiver.Client())
+	require.NoError(t, err)
+	require.Equal(t, 1, sink.Send(t.Context(), records).Accepted)
+	reader, err := gzip.NewReader(bytes.NewReader(<-body))
+	require.NoError(t, err)
+	wire, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+	var batch collector.ExportLogsServiceRequest
+	require.NoError(t, proto.Unmarshal(wire, &batch))
+	require.Len(t, batch.ResourceLogs, 1)
+	require.Len(t, batch.ResourceLogs[0].ScopeLogs, 1)
+	logs := batch.ResourceLogs[0].ScopeLogs[0].LogRecords
+	require.Len(t, logs, 1)
+	fields := make(map[string]string)
+	for _, attr := range logs[0].Attributes {
+		fields[attr.Key] = attr.Value.GetStringValue()
+	}
+	return fields
 }
 
 func TestUsageShutdownRetirementObservedBeforeCutoff(t *testing.T) {
@@ -645,7 +651,7 @@ func TestUsageShutdownRetirementObservedBeforeCutoff(t *testing.T) {
 			retired := adopted.Add(time.Second)
 			tracker.stopAt(adopted.Add(2 * time.Second))
 			cutoff := adopted.Add(3 * time.Second)
-			tracker.cutoff.Store(&cutoff)
+			tracker.cutoff.Store(&usageCutoff{timestamp: func() *time.Time { return &cutoff }})
 			r.retire("forward_cancel", retired)
 			tracker.seal(cutoff)
 			pin.release()
@@ -665,4 +671,84 @@ func TestUsageShutdownRetirementObservedBeforeCutoff(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUsageShutdownDelayedCutoffPublication(t *testing.T) {
+	t.Run("adoption before publication reaches the wire", func(t *testing.T) {
+		var records []usage.Record
+		var adopted, published time.Time
+		synctest.Test(t, func(t *testing.T) {
+			f := newUsageBindingFixture(t, "mem")
+			output := &usageCapture{}
+			identity, err := usage.NewIdentity("test-study", "iad", bytes.Repeat([]byte{1}, 32))
+			require.NoError(t, err)
+			require.True(t, f.tracker.configureReporting(identity, output))
+			proposed := f.tracker.stopAt(time.Now())
+			time.Sleep(time.Second)
+			adopted = time.Now()
+			reg, measured := f.adopt()
+			require.NotNil(t, measured)
+			time.Sleep(time.Second)
+			published = time.Now()
+			f.tracker.seal(proposed)
+			records = output.snapshot()
+			require.Len(t, records, 1)
+			require.True(t, reg.home.Held())
+			reg.home.retire()
+		})
+		fields := shutdownWireFields(t, records)
+		require.Equal(t, published.UTC().Format(time.RFC3339Nano), fields["observed_at"])
+		require.Equal(t, adopted.UTC().Format(time.RFC3339Nano), fields["adopted_at"])
+		require.Equal(t, time.Second, records[0].ActiveDuration)
+		require.Equal(t, "incomplete", fields["completeness"])
+		require.NotContains(t, fields, "retired_at")
+	})
+
+	t.Run("already offered checkpoint", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			tracker, _, _, adopted := reportingFixture(t, false)
+			_, r := reportingAdopt(t, tracker, adopted)
+			output := &usageCapture{}
+			// Drive the due checkpoint explicitly.
+			r.reporting = &registrationReporting{output: output, nextDue: adopted.Add(usageCheckpointInterval)}
+			g := registrationGuest(t, r, adopted)
+			time.Sleep(usageCheckpointInterval)
+			proposed := time.Now()
+			time.Sleep(time.Second)
+			g.credit(usageHostToGuest, usageUnknown, 10000000)
+			r.checkpoint(time.Now())
+			tracker.seal(proposed)
+			records := output.snapshot()
+			require.Len(t, records, 2)
+			require.Equal(t, "checkpoint", records[0].Status)
+			require.Equal(t, "final", records[1].Status)
+			require.Equal(t, time.Now().UTC(), records[1].ObservedAt)
+			require.False(t, records[1].ObservedAt.Before(records[0].ObservedAt))
+			require.Equal(t, records[0].Bytes, records[1].Bytes)
+			g.exit(time.Now())
+		})
+	})
+}
+
+// A producer can be preempted while sampling its clock. Publish cutoff during
+// that sample, then resume the producer with a timestamp beyond the boundary.
+func TestUsageShutdownCreditCrossingPublication(t *testing.T) {
+	tracker, output, metrics, now := reportingFixture(t, true)
+	_, r := reportingAdopt(t, tracker, now)
+	guest := registrationGuest(t, r, now)
+	cutoff := now.Add(time.Second)
+	r.mu.Lock()
+	r.clock = func() time.Time {
+		tracker.cutoff.Store(&usageCutoff{timestamp: func() *time.Time { return &cutoff }})
+		return cutoff.Add(time.Second)
+	}
+	r.mu.Unlock()
+	guest.credit(usageGuestToHost, usageShell, 23)
+	tracker.seal(cutoff)
+	records := output.snapshot()
+	require.Len(t, records, 1)
+	require.Zero(t, records[0].Bytes)
+	require.Equal(t, cutoff.UTC(), records[0].ObservedAt)
+	require.Equal(t, float64(23), registrationMetric(t, metrics, "late_bytes_total", nil))
+	guest.exit(cutoff.Add(time.Second))
 }
