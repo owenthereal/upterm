@@ -104,7 +104,7 @@ func TestCloudServiceBindingAtTheCommandLine(t *testing.T) {
 		{name: "list all", args: []string{"session", "list", "--all"}},
 	}
 	for _, command := range commands {
-		for _, mode := range []string{"empty environment", "empty environment null", "empty environment mapping", "explicit B", "explicit A", "explicit empty", "explicit empty equals", "config", "remembered"} {
+		for _, mode := range []string{"empty environment", "empty environment null", "empty environment mapping", "explicit B", "explicit A", "explicit empty", "explicit empty equals", "config", "remembered", "obsolete variable", "obsolete variable, explicit flag", "obsolete variable, new variable", "obsolete key"} {
 			t.Run(command.name+"/"+mode, func(t *testing.T) {
 				spies := []*bindingServiceSpy{newBindingServiceSpy(t), newBindingServiceSpy(t), newBindingServiceSpy(t)}
 				origins := []string{spies[0].server.URL, spies[1].server.URL, spies[2].server.URL}
@@ -118,6 +118,9 @@ func TestCloudServiceBindingAtTheCommandLine(t *testing.T) {
 				if mode == "remembered" {
 					config = ""
 				}
+				if mode == "obsolete key" {
+					config = "extensions:\n  cloud:\n    cloud-url: " + origins[0] + "\n"
+				}
 				isolateCloud(t, config)
 				t.Setenv("USERPROFILE", os.Getenv("HOME"))
 				logins := make([]credential.Login, len(origins))
@@ -128,28 +131,51 @@ func TestCloudServiceBindingAtTheCommandLine(t *testing.T) {
 				check := bindingProtected(t, origins)
 				defer check()
 				extra := []string{"UPTERMTEST_CA_FILE=" + bindingCA(t, spies)}
+				if mode == "obsolete key" {
+					for _, flag := range [][]string{nil, {"--login-server", origins[1]}} {
+						args := append(append(append([]string(nil), command.args...), flag...), command.suffix...)
+						stdout, stderr, code := runBuilt(t, trustingBinary(t), extra, args...)
+						counts := []int64{spies[0].calls.Load(), spies[1].calls.Load(), spies[2].calls.Load()}
+						assert.Equal(t, 1, code, "args=%q stdout=%q stderr=%q calls=%v", args, stdout, stderr, counts)
+						assert.Empty(t, stdout, args)
+						assert.Contains(t, stderr, `unknown config key "extensions.cloud.cloud-url"`, args)
+						assert.Equal(t, []int64{0, 0, 0}, counts, args)
+					}
+					return
+				}
 				args := append([]string(nil), command.args...)
 				selected := -1
+				refusal := errEmptyService.Error()
 				switch mode {
 				case "empty environment", "empty environment null", "empty environment mapping":
-					extra = append(extra, "UPTERM_CLOUD_URL=")
+					extra = append(extra, "UPTERM_LOGIN_SERVER=")
 				case "explicit B":
-					extra = append(extra, "UPTERM_CLOUD_URL=")
-					args = append(args, "--cloud-url", origins[1])
+					extra = append(extra, "UPTERM_LOGIN_SERVER=")
+					args = append(args, "--login-server", origins[1])
 					selected = 1
 				case "explicit A":
-					extra = append(extra, "UPTERM_CLOUD_URL=")
-					args = append(args, "--cloud-url", origins[0])
+					extra = append(extra, "UPTERM_LOGIN_SERVER=")
+					args = append(args, "--login-server", origins[0])
 					selected = 0
 				case "explicit empty":
-					extra = append(extra, "UPTERM_CLOUD_URL="+origins[1])
-					args = append(args, "--cloud-url", "")
+					extra = append(extra, "UPTERM_LOGIN_SERVER="+origins[1])
+					args = append(args, "--login-server", "")
 				case "explicit empty equals":
-					extra = append(extra, "UPTERM_CLOUD_URL="+origins[1])
-					args = append(args, "--cloud-url=")
+					extra = append(extra, "UPTERM_LOGIN_SERVER="+origins[1])
+					args = append(args, "--login-server=")
 				case "config":
 					selected = 0
 				case "remembered":
+					selected = 2
+				case "obsolete variable":
+					extra = append(extra, "UPTERM_CLOUD_URL="+origins[1])
+					refusal = errObsoleteVariable.Error()
+				case "obsolete variable, explicit flag":
+					extra = append(extra, "UPTERM_CLOUD_URL="+origins[1])
+					args = append(args, "--login-server", origins[0])
+					refusal = errObsoleteVariable.Error()
+				case "obsolete variable, new variable":
+					extra = append(extra, "UPTERM_CLOUD_URL="+origins[1], "UPTERM_LOGIN_SERVER="+origins[2])
 					selected = 2
 				}
 				args = append(args, command.suffix...)
@@ -157,7 +183,7 @@ func TestCloudServiceBindingAtTheCommandLine(t *testing.T) {
 				counts := []int64{spies[0].calls.Load(), spies[1].calls.Load(), spies[2].calls.Load()}
 				assert.Equal(t, 1, code, "stdout=%q stderr=%q calls=%v", stdout, stderr, counts)
 				if selected < 0 {
-					assert.Contains(t, stderr, errEmptyService.Error(), "calls=%v", counts)
+					assert.Contains(t, stderr, refusal, "calls=%v", counts)
 					assert.Empty(t, stdout)
 					assert.Equal(t, []int64{0, 0, 0}, counts)
 					return
@@ -197,7 +223,7 @@ func TestOrdinaryListIgnoresAnEmptyCloudEnvironment(t *testing.T) {
 	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	saveTestLogin(t, s.server.URL)
 	sessionsLocal(t)
-	out, stderr, code := runBuilt(t, trustingBinary(t), []string{"UPTERM_CLOUD_URL=", "UPTERMTEST_CA_FILE=" + bindingCA(t, []*bindingServiceSpy{s})}, "session", "list", "-o", "json")
+	out, stderr, code := runBuilt(t, trustingBinary(t), []string{"UPTERM_LOGIN_SERVER=", "UPTERMTEST_CA_FILE=" + bindingCA(t, []*bindingServiceSpy{s})}, "session", "list", "-o", "json")
 	require.Equal(t, 0, code, stderr)
 	require.Empty(t, stderr)
 	rows := sessionsRows(t, out)

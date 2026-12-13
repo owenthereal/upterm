@@ -13,15 +13,15 @@ import (
 //   - upterm login, logout and whoami;
 //   - upterm host --as, per run, which hosts the session as that
 //     session address, placed by a Broker in the session's process;
-//   - --cloud-url, the service, a setting of upterm host and the Cloud commands
-//     alike, which config.yaml holds in the extension's entry.
+//   - --login-server, the service, a setting of upterm host and the Cloud
+//     commands alike, which config.yaml holds in the extension's entry.
 func Extension() *command.Extension {
 	flags := pflag.NewFlagSet("cloud", pflag.ContinueOnError)
 	flags.String(asFlag, "", "Host on Upterm Cloud as NAME, at your session address USERNAME+NAME, where only you can join it.")
-	flags.String(cloudURLFlag, "", cloudURLHelp)
+	flags.String(loginServerFlag, "", loginServerHelp)
 	// One flag, on upterm host and the Cloud commands: whichever runs, its
 	// value comes from the same variable and the same config key.
-	cloudURL := flags.Lookup(cloudURLFlag)
+	loginServer := flags.Lookup(loginServerFlag)
 	return &command.Extension{
 		Name: "cloud",
 		Help: command.ExtensionHelp{
@@ -39,16 +39,16 @@ those settings in the environment or configuration are ignored with a notice
 for that run.`,
 		},
 		Commands: func() []*cobra.Command {
-			return []*cobra.Command{loginCmd(cloudURL), logoutCmd(cloudURL), whoamiCmd(cloudURL)}
+			return []*cobra.Command{loginCmd(loginServer), logoutCmd(loginServer), whoamiCmd(loginServer)}
 		},
 		HostFlags: []command.HostFlag{
 			// One run's choice, not standing configuration: only a command
 			// line that asks for Upterm Cloud gets it.
 			{Flag: flags.Lookup(asFlag), PerRun: true},
-			{Flag: cloudURL},
+			{Flag: loginServer},
 		},
-		RemoteSessions:   remoteSessions(cloudURL),
-		SessionListFlags: []*pflag.Flag{cloudURL},
+		RemoteSessions:   remoteSessions(loginServer),
+		SessionListFlags: []*pflag.Flag{loginServer},
 		Prepare:          prepare,
 		Broker:           newBroker,
 	}

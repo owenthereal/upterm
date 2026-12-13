@@ -162,12 +162,12 @@ func TestListAllShowsAnotherLoginsSession(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	saveTestLogin(t, srv.URL)
-	_, stderr, code := sessionsRun(t, srv, "host", "--as", "work", "--cloud-url", srv.URL, "--detach", "--accept", "--", "cat")
+	_, stderr, code := sessionsRun(t, srv, "host", "--as", "work", "--login-server", srv.URL, "--detach", "--accept", "--", "cat")
 	require.Equal(t, 0, code, stderr)
 	stopAtEnd(t, "work")
 	awaitRecord(t, "work", "is ready", runningAs(sessiondir.StatusReady))
 	for _, jsonOutput := range []bool{false, true} {
-		args := []string{"session", "list", "--all", "--cloud-url", srv.URL}
+		args := []string{"session", "list", "--all", "--login-server", srv.URL}
 		if jsonOutput {
 			args = append(args, "-o", "json")
 		}
@@ -230,7 +230,7 @@ func TestListAllFollowsEveryPage(t *testing.T) {
 	}
 	srv := sessionsServer(t, a)
 	saveTestLogin(t, srv.URL)
-	out, stderr, code := sessionsRun(t, srv, "session", "list", "--all", "--cloud-url", srv.URL, "-o", "json")
+	out, stderr, code := sessionsRun(t, srv, "session", "list", "--all", "--login-server", srv.URL, "-o", "json")
 	require.Equal(t, 0, code, stderr)
 	require.Empty(t, stderr)
 	rows := sessionsRows(t, out)
@@ -263,7 +263,7 @@ func TestListAllStopsOnACursorLoop(t *testing.T) {
 	}}
 	srv := sessionsServer(t, a)
 	saveTestLogin(t, srv.URL)
-	out, stderr, code := sessionsRun(t, srv, "session", "list", "--all", "--cloud-url", srv.URL, "-o", "json")
+	out, stderr, code := sessionsRun(t, srv, "session", "list", "--all", "--login-server", srv.URL, "-o", "json")
 	require.Equal(t, 1, code)
 	require.Equal(t, sessionsUnavailable, stderr)
 	rows := sessionsRows(t, out)
@@ -302,7 +302,7 @@ func TestListAllStopsWhenCancelled(t *testing.T) {
 	root := command.RootWith(Extension())
 	root.SetOut(outFile)
 	root.SetErr(&stderr)
-	root.SetArgs([]string{"session", "list", "--all", "--cloud-url", srv.URL, "-o", "json"})
+	root.SetArgs([]string{"session", "list", "--all", "--login-server", srv.URL, "-o", "json"})
 	done := make(chan int, 1)
 	go func() {
 		cmd, err := root.ExecuteContextC(ctx)
@@ -345,7 +345,7 @@ func TestListAllTakesItsServiceFromTheFlag(t *testing.T) {
 		args []string
 		code int
 		err  string
-	}{{"B", []string{"--all", "--cloud-url", sb.URL}, 0, ""}, {"without all", []string{"--cloud-url", sb.URL}, 1, "upterm: --cloud-url applies only with --all\n"}, {"empty equals", []string{"--all", "--cloud-url="}, 1, "upterm: " + string(errEmptyService) + "\n"}, {"empty argument", []string{"--all", "--cloud-url", ""}, 1, "upterm: " + string(errEmptyService) + "\n"}} {
+	}{{"B", []string{"--all", "--login-server", sb.URL}, 0, ""}, {"without all", []string{"--login-server", sb.URL}, 1, "upterm: --login-server applies only with --all\n"}, {"empty equals", []string{"--all", "--login-server="}, 1, "upterm: " + string(errEmptyService) + "\n"}, {"empty argument", []string{"--all", "--login-server", ""}, 1, "upterm: " + string(errEmptyService) + "\n"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, stderr, code := sessionsRun(t, sb, append([]string{"session", "list", "-o", "json"}, tc.args...)...)
 			require.Equal(t, tc.code, code, stderr)
@@ -366,10 +366,10 @@ func TestListAllWhenNotLoggedIn(t *testing.T) {
 			a := &sessionsAPI{page: func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected request") }}
 			srv := sessionsServer(t, a)
 			args := []string{"session", "list", "--all", "-o", "json"}
-			hint := "upterm login --cloud-url URL"
+			hint := "upterm login --login-server URL"
 			if service {
-				args = append(args, "--cloud-url", srv.URL)
-				hint = "upterm login --cloud-url " + srv.URL
+				args = append(args, "--login-server", srv.URL)
+				hint = "upterm login --login-server " + srv.URL
 			}
 			out, stderr, code := sessionsRun(t, srv, args...)
 			require.Equal(t, 1, code)
@@ -395,11 +395,11 @@ func TestListAllWhenCloudIsDown(t *testing.T) {
 			p := saveTestLogin(t, srv.URL)
 			before, err := os.ReadFile(loginFile(t, srv.URL))
 			require.NoError(t, err)
-			out, stderr, code := sessionsRun(t, srv, "session", "list", "--all", "--cloud-url", srv.URL, "-o", "json")
+			out, stderr, code := sessionsRun(t, srv, "session", "list", "--all", "--login-server", srv.URL, "-o", "json")
 			require.Equal(t, 1, code)
 			want := sessionsUnavailable
 			if status == 401 {
-				want = "upterm: Upterm Cloud did not accept the CLI login for " + srv.URL + ", so the sessions on your other computers are not listed. Run upterm login --cloud-url " + srv.URL + " again.\n"
+				want = "upterm: Upterm Cloud did not accept the CLI login for " + srv.URL + ", so the sessions on your other computers are not listed. Run upterm login --login-server " + srv.URL + " again.\n"
 			}
 			require.Equal(t, want, stderr)
 			require.Len(t, sessionsRows(t, out), 1)
@@ -461,7 +461,7 @@ func TestListAllRefreshDiagnosticsKeepJSONAndStatus(t *testing.T) {
 				before = relayRead(t, e.file)
 				want = "upterm: relay.example:22 is already trusted for https://other.example, so upterm added nothing for " + srv.URL + ".\n"
 			}
-			out, stderr, code := sessionsRun(t, srv, "session", "list", "--all", "--cloud-url", srv.URL, "-o", "json")
+			out, stderr, code := sessionsRun(t, srv, "session", "list", "--all", "--login-server", srv.URL, "-o", "json")
 			require.Equal(t, 0, code, stderr)
 			require.Equal(t, want, stderr)
 			require.Len(t, sessionsRows(t, out), 1)

@@ -26,7 +26,7 @@ func TestCloudSessionIsNamedAfterItsAddress(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := startCloudService(t)
 			cloudHostEnv(t, f)
-			args := []string{"host", "--as", "work", "--cloud-url", f.origin, "--detach", "--accept"}
+			args := []string{"host", "--as", "work", "--login-server", f.origin, "--detach", "--accept"}
 			if name == "other" {
 				args = append(args, "--name", name)
 			}
@@ -133,7 +133,7 @@ func TestAnonymousSessionSettingsDoNotBlockCloudMode(t *testing.T) {
 			isolateCloud(t, tc.config)
 			saveTestLogin(t, f.origin)
 			env := append([]string{"UPTERMTEST_CA_FILE=" + f.caFile}, tc.env...)
-			stdout, stderr, code := runBuilt(t, trustingBinary(t), env, "host", "--as", "work", "--cloud-url", f.origin, "--detach", "--accept", "-o", "json", "--", "true")
+			stdout, stderr, code := runBuilt(t, trustingBinary(t), env, "host", "--as", "work", "--login-server", f.origin, "--detach", "--accept", "-o", "json", "--", "true")
 			require.Equal(t, 0, code, stderr)
 			require.Equal(t, "upterm: ignoring "+strings.ReplaceAll(tc.source, "CONFIG", utils.UptermConfigFilePath())+": this session is hosted through Upterm Cloud (--as)\n", stderr)
 			f.awaitExit(t)
@@ -156,7 +156,7 @@ func TestAnonymousSessionSettingsDoNotBlockCloudMode(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := startCloudService(t)
 			isolateCloud(t, tc.config)
-			args := append([]string{"host", "--as", "work", "--cloud-url", f.origin, "--accept"}, tc.args...)
+			args := append([]string{"host", "--as", "work", "--login-server", f.origin, "--accept"}, tc.args...)
 			stdout, stderr, code := f.upterm(t, append(args, "--", "true")...)
 			require.Equal(t, 1, code)
 			require.Empty(t, stdout)
@@ -188,8 +188,8 @@ func TestCloudHostPreparation(t *testing.T) {
 	isolateCloud(t, "")
 	opts := command.HostOptions{
 		Extension: map[string]command.FlagValue{
-			"as":        {Value: "Work", Source: command.SourceCommandLine},
-			"cloud-url": {Value: "https://CLOUD.example:443", Source: command.SourceCommandLine},
+			"as":           {Value: "Work", Source: command.SourceCommandLine},
+			"login-server": {Value: "https://CLOUD.example:443", Source: command.SourceCommandLine},
 		},
 		Flags: map[string]command.FlagValue{
 			"server":          {Value: "ssh://relay.example", Source: command.SourceEnv},
@@ -214,8 +214,8 @@ func TestCloudAsNamePreparation(t *testing.T) {
 	for _, name := range []string{"Work", ""} {
 		t.Run(name, func(t *testing.T) {
 			p, err := prepare(context.Background(), command.HostOptions{Extension: map[string]command.FlagValue{
-				"as":        {Value: name, Source: command.SourceCommandLine},
-				"cloud-url": {Value: testCloudURL, Source: command.SourceCommandLine},
+				"as":           {Value: name, Source: command.SourceCommandLine},
+				"login-server": {Value: testCloudURL, Source: command.SourceCommandLine},
 			}})
 			if name == "" {
 				require.EqualError(t, err, "invalid --as: a name is required")
@@ -236,8 +236,8 @@ func TestAsRefusesWhatIsNotAName(t *testing.T) {
 	for _, name := range []string{"octo+work", "no/such", "a\x1b[31m", "trailing.", "-lead", strings.Repeat("a", 64)} {
 		t.Run(name, func(t *testing.T) {
 			p, err := prepare(context.Background(), command.HostOptions{Extension: map[string]command.FlagValue{
-				"as":        {Value: name, Source: command.SourceCommandLine},
-				"cloud-url": {Value: testCloudURL, Source: command.SourceCommandLine},
+				"as":           {Value: name, Source: command.SourceCommandLine},
+				"login-server": {Value: testCloudURL, Source: command.SourceCommandLine},
 			}})
 			require.EqualError(t, err, want)
 			require.False(t, p.Delegated)
@@ -246,8 +246,8 @@ func TestAsRefusesWhatIsNotAName(t *testing.T) {
 		})
 	}
 	p, err := prepare(context.Background(), command.HostOptions{Extension: map[string]command.FlagValue{
-		"as":        {Value: strings.Repeat("A", 63), Source: command.SourceCommandLine},
-		"cloud-url": {Value: testCloudURL, Source: command.SourceCommandLine},
+		"as":           {Value: strings.Repeat("A", 63), Source: command.SourceCommandLine},
+		"login-server": {Value: testCloudURL, Source: command.SourceCommandLine},
 	}})
 	require.NoError(t, err)
 	require.Equal(t, strings.Repeat("a", 63), p.DefaultName)
@@ -261,8 +261,8 @@ func TestCloudBrokerUsesPreparedService(t *testing.T) {
 	b, err := newBroker(context.Background(), command.Handoff{
 		Payload: []byte(testCloudURL),
 		Options: command.HostOptions{Extension: map[string]command.FlagValue{
-			"as":        {Value: "work", Source: command.SourceCommandLine},
-			"cloud-url": {Value: "https://unused.example", Source: command.SourceCommandLine},
+			"as":           {Value: "work", Source: command.SourceCommandLine},
+			"login-server": {Value: "https://unused.example", Source: command.SourceCommandLine},
 		}},
 	})
 	require.NoError(t, err)

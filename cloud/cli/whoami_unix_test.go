@@ -113,8 +113,8 @@ func whoamiFallback(origin string) string { return "owner at " + origin + " (exp
 func whoamiRun(t *testing.T, srv *httptest.Server, args ...string) (string, string, int) {
 	t.Helper()
 	extra := []string{"UPTERMTEST_CA_FILE=" + writeCA(t, srv)}
-	if value, set := os.LookupEnv("UPTERM_CLOUD_URL"); set {
-		extra = append(extra, "UPTERM_CLOUD_URL="+value)
+	if value, set := os.LookupEnv("UPTERM_LOGIN_SERVER"); set {
+		extra = append(extra, "UPTERM_LOGIN_SERVER="+value)
 	}
 	return runBuilt(t, trustingBinary(t), extra, args...)
 }
@@ -215,19 +215,19 @@ func TestWhoamiOutcomes(t *testing.T) {
 				oldBytes = relayRead(t, e.file)
 				a.setManifest(relayManifest(t, 7, relayPublic(t)))
 			}
-			args := []string{"whoami", "--cloud-url", srv.URL}
+			args := []string{"whoami", "--login-server", srv.URL}
 			if tc.noService {
 				args = []string{"whoami"}
 			}
 			if tc.envService {
-				t.Setenv("UPTERM_CLOUD_URL", srv.URL)
+				t.Setenv("UPTERM_LOGIN_SERVER", srv.URL)
 				args = []string{"whoami"}
 			}
 			if tc.emptyEquals || tc.emptyArgument {
 				require.NoError(t, store.SetCurrent(srv.URL))
-				args = []string{"whoami", "--cloud-url="}
+				args = []string{"whoami", "--login-server="}
 				if tc.emptyArgument {
-					args = []string{"whoami", "--cloud-url", ""}
+					args = []string{"whoami", "--login-server", ""}
 				}
 			}
 			current, err := store.Current()
@@ -246,15 +246,15 @@ func TestWhoamiOutcomes(t *testing.T) {
 			wantErr := ""
 			switch tc.message {
 			case "no service":
-				wantErr = "upterm: Not logged in. Run upterm login --cloud-url URL.\n"
+				wantErr = "upterm: Not logged in. Run upterm login --login-server URL.\n"
 			case "not logged in":
-				wantErr = "upterm: Not logged in. Run upterm login --cloud-url " + srv.URL + ".\n"
+				wantErr = "upterm: Not logged in. Run upterm login --login-server " + srv.URL + ".\n"
 			case "not logged in bare":
 				wantErr = "upterm: Not logged in. Run upterm login.\n"
 			case "empty":
-				wantErr = "upterm: --cloud-url is empty. Give the service's HTTPS origin, or leave the flag out to use the remembered service.\n"
+				wantErr = "upterm: --login-server is empty. Give the service's HTTPS origin, or leave the flag out to use the remembered service.\n"
 			case "not accepted":
-				wantErr = "upterm: Upterm Cloud did not accept the CLI login for " + srv.URL + ". Run upterm login --cloud-url " + srv.URL + " again.\n"
+				wantErr = "upterm: Upterm Cloud did not accept the CLI login for " + srv.URL + ". Run upterm login --login-server " + srv.URL + " again.\n"
 			case "suspended":
 				wantErr = "upterm: This account is suspended.\n"
 			case "unconfirmed":
@@ -315,7 +315,7 @@ func TestWhoamiRefreshesAnAuthorizedRelay(t *testing.T) {
 				next = relayManifest(t, 5, key)
 			}
 			a.setManifest(next)
-			stdout, stderr, code := whoamiRun(t, srv, "whoami", "--cloud-url", srv.URL)
+			stdout, stderr, code := whoamiRun(t, srv, "whoami", "--login-server", srv.URL)
 			require.Equal(t, 0, code, stderr)
 			require.Equal(t, whoamiConfirmed(srv.URL), stdout)
 			whoamiRequests(t, a, 1, 1)
@@ -351,7 +351,7 @@ func TestWhoamiReportsTheRelayHolderOnStderr(t *testing.T) {
 	relaySeed(t, e, other, held, key)
 	before := relayRead(t, file)
 	a.setManifest(relayManifest(t, 7, relayPublic(t)))
-	stdout, stderr, code := whoamiRun(t, srv, "whoami", "--cloud-url", srv.URL)
+	stdout, stderr, code := whoamiRun(t, srv, "whoami", "--login-server", srv.URL)
 	require.Equal(t, 0, code, stderr)
 	require.Equal(t, whoamiConfirmed(srv.URL), stdout)
 	require.Equal(t, "upterm: relay.example:22 is already trusted for "+other+", so upterm added nothing for "+srv.URL+".\n", stderr)
@@ -431,7 +431,7 @@ func TestTwoCommandsRotatingAtOnceKeepTheNewest(t *testing.T) {
 			done := make(chan whoamiProcessResult, 2)
 			t.Cleanup(func() { cancel(); wg.Wait() })
 			for range 2 {
-				cmd := exec.CommandContext(ctx, bin, "whoami", "--cloud-url", srv.URL)
+				cmd := exec.CommandContext(ctx, bin, "whoami", "--login-server", srv.URL)
 				cmd.Env = builtEnv("UPTERMTEST_CA_FILE=" + ca)
 				cmd.WaitDelay = time.Second
 				var out, errOut bytes.Buffer

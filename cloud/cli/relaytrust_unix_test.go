@@ -107,7 +107,7 @@ func relayLoginServer(t *testing.T) (*httptest.Server, *fakeCloud, *relayAPI) {
 func TestLoginWithNoTerminalSetsUpNothing(t *testing.T) {
 	isolateCloud(t, "")
 	srv, base, api := relayLoginServer(t)
-	stdout, stderr, code := runBuilt(t, trustingBinary(t), []string{"UPTERMTEST_CA_FILE=" + writeCA(t, srv)}, "login", "--no-browser", "--cloud-url", srv.URL)
+	stdout, stderr, code := runBuilt(t, trustingBinary(t), []string{"UPTERMTEST_CA_FILE=" + writeCA(t, srv)}, "login", "--no-browser", "--login-server", srv.URL)
 	require.Equal(t, 0, code, stderr)
 	require.Empty(t, stderr)
 	require.Contains(t, stdout, "\n"+relayNoTerminal+"\nHost a session with:  upterm host --as NAME\n")
@@ -129,7 +129,7 @@ func TestTheRelayQuestionTakesOnlyYes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateCloud(t, "")
 			srv, base, api := relayLoginServer(t)
-			cmd := exec.Command(trustingBinary(t), "login", "--no-browser", "--cloud-url", srv.URL)
+			cmd := exec.Command(trustingBinary(t), "login", "--no-browser", "--login-server", srv.URL)
 			cmd.Env = builtEnv("UPTERMTEST_CA_FILE="+writeCA(t, srv), "TERM=xterm")
 			var output string
 			if tc.closed {
@@ -376,7 +376,7 @@ func requireNothingAdded(t *testing.T, origin string) {
 
 func relayLogin(t *testing.T, srv *httptest.Server) *exec.Cmd {
 	t.Helper()
-	cmd := exec.Command(trustingBinary(t), "login", "--no-browser", "--cloud-url", srv.URL)
+	cmd := exec.Command(trustingBinary(t), "login", "--no-browser", "--login-server", srv.URL)
 	cmd.Env = builtEnv("UPTERMTEST_CA_FILE="+writeCA(t, srv), "TERM=xterm")
 	return cmd
 }
@@ -546,7 +546,7 @@ func TestHostRefreshesAnAuthorizedRelay(t *testing.T) {
 				require.NoError(t, store.SaveRelayTrust(f.origin, relayRecord(f.origin, old)))
 				relaySeed(t, e, f.origin, old, key)
 			}
-			stdout, stderr, code := f.upterm(t, "host", "--as", "work", "--cloud-url", f.origin, "--detach", "--accept", "-o", "json", "--", "true")
+			stdout, stderr, code := f.upterm(t, "host", "--as", "work", "--login-server", f.origin, "--detach", "--accept", "-o", "json", "--", "true")
 			require.Equal(t, 0, code, stderr)
 			require.Empty(t, stderr)
 			var result map[string]any

@@ -14,7 +14,7 @@ import (
 )
 
 // whoamiCmd confirms the CLI login without changing its local copy.
-func whoamiCmd(cloudURL *pflag.Flag) *cobra.Command {
+func whoamiCmd(loginServer *pflag.Flag) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "whoami",
 		Short: "Show the Upterm Cloud CLI login",
@@ -30,9 +30,9 @@ login, Upterm Cloud does not accept or cannot confirm it, the account is
 suspended, or for a usage or configuration error.`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, args []string) error {
-			origin, api, err := chosenService(cloudURL.Value.String(), c.Flags().Changed(cloudURLFlag))
+			origin, api, err := chosenService(loginServer.Value.String(), c.Flags().Changed(loginServerFlag))
 			if errors.Is(err, errNoService) {
-				return cloudMessage("Not logged in. Run upterm login --cloud-url URL.")
+				return cloudMessage("Not logged in. Run upterm login --login-server URL.")
 			}
 			if err != nil {
 				return err
@@ -71,6 +71,6 @@ suspended, or for a usage or configuration error.`,
 			return nil
 		},
 	}
-	cmd.Flags().AddFlag(cloudURL)
+	cmd.Flags().AddFlag(loginServer)
 	return cmd
 }

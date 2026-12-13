@@ -108,7 +108,7 @@ func TestLoginBrowser(t *testing.T) {
 				root.SetOut(tty)
 			}
 			root.SetErr(&stderr)
-			root.SetArgs(append([]string{"login", "--cloud-url", srv.URL}, tc.args...))
+			root.SetArgs(append([]string{"login", "--login-server", srv.URL}, tc.args...))
 			cmd, err := root.ExecuteContextC(context.Background())
 			require.Equal(t, 0, command.Exit(cmd, err, &stderr), stderr.String())
 			if tc.redirected {
@@ -172,7 +172,7 @@ func TestLoginDoesNotOpenAnUntrustedVerificationPage(t *testing.T) {
 	root.SetIn(tty)
 	root.SetOut(tty)
 	root.SetErr(&stderr)
-	root.SetArgs([]string{"login", "--cloud-url", srv.URL})
+	root.SetArgs([]string{"login", "--login-server", srv.URL})
 	cmd, err := root.ExecuteContextC(context.Background())
 	require.Equal(t, 1, command.Exit(cmd, err, &stderr))
 	require.Equal(t, "upterm: Upterm Cloud sent a login response upterm can't use.\n", stderr.String())
@@ -226,7 +226,7 @@ func TestLoginStartsNoBrowserWhenSignInIsNotSetUp(t *testing.T) {
 			binary := trustingBinary(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, binary, append([]string{"login", "--cloud-url", srv.URL + "/"}, tc.args...)...)
+			cmd := exec.CommandContext(ctx, binary, append([]string{"login", "--login-server", srv.URL + "/"}, tc.args...)...)
 			browser := opener
 			if tc.fails {
 				browser = "/no/such/upterm-browser"
@@ -245,7 +245,7 @@ func TestLoginStartsNoBrowserWhenSignInIsNotSetUp(t *testing.T) {
 			require.NoError(t, ctx.Err(), "login waited for the browser to close")
 			require.Equal(t, 1, cmd.ProcessState.ExitCode())
 			require.Empty(t, stdout.String())
-			wantError := "upterm: This service's GitHub sign-in is not set up yet. Open " + srv.URL + "/setup to finish, then run upterm login --cloud-url " + srv.URL + " again.\n"
+			wantError := "upterm: This service's GitHub sign-in is not set up yet. Open " + srv.URL + "/setup to finish, then run upterm login --login-server " + srv.URL + " again.\n"
 			require.Equal(t, wantError, stderr.String())
 			require.EqualValues(t, 1, requests.Load(), "unconfigured login issued a poll")
 			if !tc.opens {

@@ -22,7 +22,7 @@ import (
 func executeServiceLogin(ctx context.Context) (cliResult, error) {
 	var out, errOut bytes.Buffer
 	root := command.RootWith(Extension())
-	root.SetArgs([]string{"login", "--no-browser", "--cloud-url", testCloudURL})
+	root.SetArgs([]string{"login", "--no-browser", "--login-server", testCloudURL})
 	root.SetOut(&out)
 	root.SetErr(&errOut)
 	cmd, err := root.ExecuteContextC(ctx)

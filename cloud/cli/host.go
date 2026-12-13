@@ -27,8 +27,8 @@ import (
 
 // The names of the Upterm Cloud flags on upterm host.
 const (
-	asFlag       = "as"
-	cloudURLFlag = "cloud-url"
+	asFlag          = "as"
+	loginServerFlag = "login-server"
 )
 
 // cloudModeConflicts is every anonymous-session option Cloud mode replaces,
@@ -78,7 +78,7 @@ func prepare(ctx context.Context, opts command.HostOptions) (command.Prepared, e
 	if err != nil {
 		return command.Prepared{}, err
 	}
-	service := opts.Extension[cloudURLFlag]
+	service := opts.Extension[loginServerFlag]
 	origin, c, err := chosenService(service.Value, service.Source != command.SourceDefault)
 	if err != nil {
 		return command.Prepared{}, err

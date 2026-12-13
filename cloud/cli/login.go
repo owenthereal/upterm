@@ -29,7 +29,7 @@ var cloudTransport http.RoundTripper
 // Upterm Cloud advertises, but never less than this.
 const minLoginPollInterval = 5 * time.Second
 
-const cloudURLHelp = "Use this HTTPS origin for Upterm Cloud, such as https://cloud.example. Otherwise use the configured or remembered service."
+const loginServerHelp = "Base URL of the Upterm login server (default https://cloud.upterm.dev)"
 
 // cloudMessage is a failure told as Upterm Cloud's sentences for the person at
 // the terminal, which end with a period as error strings don't.
@@ -44,10 +44,10 @@ const (
 	errCloudUnavailable  = cloudMessage("Upterm Cloud is temporarily unavailable. Try again later.")
 )
 
-// loginCmd is upterm login. cloudURL is the --cloud-url upterm host has too,
-// so that one setting in the extension's entry of config.yaml, or in
-// UPTERM_CLOUD_URL, names the service for all of them.
-func loginCmd(cloudURL *pflag.Flag) *cobra.Command {
+// loginCmd is upterm login. loginServer is the --login-server upterm host has
+// too, so that one setting in the extension's entry of config.yaml, or in
+// UPTERM_LOGIN_SERVER, names the service for all of them.
+func loginCmd(loginServer *pflag.Flag) *cobra.Command {
 	var noBrowser bool
 	var identity string
 	cmd := &cobra.Command{
@@ -82,24 +82,24 @@ host keys does not see upterm's entries.
 Exit status: 0 once the login is saved; 1 when it is denied, its code expires,
 it can't be saved, or for a usage or configuration error.`,
 		Example: `  # Log in to the Upterm Cloud service at https://cloud.example:
-  upterm login --cloud-url https://cloud.example`,
+  upterm login --login-server https://cloud.example`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, args []string) error {
 			if c.Flags().Changed("identity") && identity == "" {
 				return errors.New("--identity must not be empty")
 			}
 			browse := !noBrowser && loginHasBrowser(c.InOrStdin(), c.OutOrStdout())
-			return login(c.Context(), c.OutOrStdout(), c.ErrOrStderr(), cloudURL.Value.String(), identity, c.Flags().Changed(cloudURLFlag), browse, terminalPrompter(c.InOrStdin(), c.OutOrStdout()))
+			return login(c.Context(), c.OutOrStdout(), c.ErrOrStderr(), loginServer.Value.String(), identity, c.Flags().Changed(loginServerFlag), browse, terminalPrompter(c.InOrStdin(), c.OutOrStdout()))
 		},
 	}
-	cmd.Flags().AddFlag(cloudURL)
+	cmd.Flags().AddFlag(loginServer)
 	cmd.Flags().StringVarP(&identity, "identity", "i", "", "Offer the public half of this SSH key file with the login")
 	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "Print the login address and code without opening a browser")
 	return cmd
 }
 
-// logoutCmd is upterm logout, with the --cloud-url loginCmd has.
-func logoutCmd(cloudURL *pflag.Flag) *cobra.Command {
+// logoutCmd is upterm logout, with the --login-server loginCmd has.
+func logoutCmd(loginServer *pflag.Flag) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "logout",
 		Short: "Log out of Upterm Cloud",
@@ -124,29 +124,29 @@ change.
 Exit status: 0 once the CLI login is removed; 1 when there is none, when
 Upterm Cloud can't confirm the logout, or for a usage or configuration error.`,
 		Example: `  # Log out of the Upterm Cloud service at https://cloud.example:
-  upterm logout --cloud-url https://cloud.example`,
+  upterm logout --login-server https://cloud.example`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, args []string) error {
-			return logout(c.Context(), c.OutOrStdout(), cloudURL.Value.String(), c.Flags().Changed(cloudURLFlag))
+			return logout(c.Context(), c.OutOrStdout(), loginServer.Value.String(), c.Flags().Changed(loginServerFlag))
 		},
 	}
-	cmd.Flags().AddFlag(cloudURL)
+	cmd.Flags().AddFlag(loginServer)
 	return cmd
 }
 
-// cloudService is the canonical origin --cloud-url names, and a client for
+// cloudService is the canonical origin --login-server names, and a client for
 // it. The URL is never repeated in an error: it can carry credentials.
 func cloudService(raw string) (string, *client.Client, error) {
 	if raw == "" {
-		return "", nil, errors.New("missing flag --cloud-url: the Upterm Cloud service's HTTPS origin, such as https://cloud.example")
+		return "", nil, errors.New("missing flag --login-server: the Upterm Cloud service's HTTPS origin, such as https://cloud.example")
 	}
 	origin, err := protocol.CanonicalServiceURL(raw)
 	if err != nil {
-		return "", nil, fmt.Errorf("--cloud-url: %w", err)
+		return "", nil, fmt.Errorf("--login-server: %w", err)
 	}
 	c, err := client.New(origin, &http.Client{Transport: cloudTransport})
 	if err != nil {
-		return "", nil, fmt.Errorf("--cloud-url: %w", err)
+		return "", nil, fmt.Errorf("--login-server: %w", err)
 	}
 	return origin, c, nil
 }
@@ -154,8 +154,8 @@ func cloudService(raw string) (string, *client.Client, error) {
 // login asks Upterm Cloud for a code, shows it, and polls until the login is
 // approved, refused or its code expires; then saves it. The poll secret,
 // which becomes the login's bearer, is never printed or logged.
-func login(ctx context.Context, out, errOut io.Writer, cloudURL, identity string, supplied, browse bool, ask prompter) error {
-	origin, c, err := chosenService(cloudURL, supplied)
+func login(ctx context.Context, out, errOut io.Writer, loginServer, identity string, supplied, browse bool, ask prompter) error {
+	origin, c, err := chosenService(loginServer, supplied)
 	if err != nil {
 		return err
 	}
@@ -362,8 +362,8 @@ func loginError(err error, origin string) error {
 // removes it: any other outcome may have left it working, so it is kept for a
 // retry.
 // Sessions are not touched, here or by Upterm Cloud.
-func logout(ctx context.Context, out io.Writer, cloudURL string, supplied bool) error {
-	origin, c, err := chosenService(cloudURL, supplied)
+func logout(ctx context.Context, out io.Writer, loginServer string, supplied bool) error {
+	origin, c, err := chosenService(loginServer, supplied)
 	if err != nil {
 		return err
 	}

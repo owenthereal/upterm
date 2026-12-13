@@ -17,7 +17,7 @@ import (
 func helpRoot(t *testing.T) *cobra.Command {
 	t.Helper()
 	home := t.TempDir()
-	for name, value := range map[string]string{"HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": filepath.Join(home, "config"), "XDG_STATE_HOME": filepath.Join(home, "state"), "XDG_RUNTIME_DIR": filepath.Join(home, "runtime"), "SSH_AUTH_SOCK": "", "UPTERM_CLOUD_URL": ""} {
+	for name, value := range map[string]string{"HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": filepath.Join(home, "config"), "XDG_STATE_HOME": filepath.Join(home, "state"), "XDG_RUNTIME_DIR": filepath.Join(home, "runtime"), "SSH_AUTH_SOCK": "", "UPTERM_LOGIN_SERVER": ""} {
 		t.Setenv(name, value)
 	}
 	return command.RootWith(cli.Extension())
@@ -87,7 +87,7 @@ func TestHostHelpHasACloudHeading(t *testing.T) {
 	host := helpCommand(t, helpRoot(t), "host")
 	text := renderedHelp(t, host)
 	cloud := helpSection(t, text, "Upterm Cloud:")
-	for _, name := range []string{"as", "cloud-url"} {
+	for _, name := range []string{"as", "login-server"} {
 		if !regexp.MustCompile(`(?m)^\s+--` + name + `(?:\s|=)`).MatchString(cloud) {
 			t.Errorf("--%s is not under Upterm Cloud:\n%s", name, cloud)
 		}

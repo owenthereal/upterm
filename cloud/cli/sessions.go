@@ -36,13 +36,13 @@ func (v *serviceFlagValue) Set(value string) error {
 // EmptyEnvIsSet keeps an explicitly empty service above config and current.
 func (*serviceFlagValue) EmptyEnvIsSet() bool { return true }
 
-func remoteSessions(cloudURL *pflag.Flag) func(context.Context, io.Writer) ([]command.RemoteSession, error) {
-	value := &serviceFlagValue{Value: cloudURL.Value}
-	cloudURL.Value = value
+func remoteSessions(loginServer *pflag.Flag) func(context.Context, io.Writer) ([]command.RemoteSession, error) {
+	value := &serviceFlagValue{Value: loginServer.Value}
+	loginServer.Value = value
 	return func(ctx context.Context, warnings io.Writer) ([]command.RemoteSession, error) {
 		origin, api, err := chosenService(value.String(), value.supplied)
 		notLoggedIn := func() error {
-			retry := "upterm login --cloud-url URL"
+			retry := "upterm login --login-server URL"
 			if origin != "" {
 				retry = hint("upterm login", "", origin)
 			}

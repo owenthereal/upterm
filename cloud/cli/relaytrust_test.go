@@ -48,7 +48,7 @@ func relayHome(t *testing.T) relayTestHome {
 	dir := t.TempDir()
 	home := filepath.Join(dir, "home")
 	require.NoError(t, os.Mkdir(home, 0700))
-	for name, value := range map[string]string{"HOME": home, "USERPROFILE": home, "XDG_STATE_HOME": filepath.Join(dir, "state"), "XDG_CONFIG_HOME": filepath.Join(dir, "config"), "XDG_RUNTIME_DIR": filepath.Join(dir, "runtime"), "SSH_AUTH_SOCK": "", "UPTERM_CLOUD_URL": relayTestOrigin} {
+	for name, value := range map[string]string{"HOME": home, "USERPROFILE": home, "XDG_STATE_HOME": filepath.Join(dir, "state"), "XDG_CONFIG_HOME": filepath.Join(dir, "config"), "XDG_RUNTIME_DIR": filepath.Join(dir, "runtime"), "SSH_AUTH_SOCK": "", "UPTERM_LOGIN_SERVER": relayTestOrigin} {
 		t.Setenv(name, value)
 	}
 	root := filepath.Join(dir, "state", "upterm")
@@ -313,13 +313,13 @@ func TestRelayFetchIsOnceAndBounded(t *testing.T) {
 }
 func TestRelayMessagesSelectTheirOwnOrigin(t *testing.T) {
 	e := relayHome(t)
-	t.Setenv("UPTERM_CLOUD_URL", "https://other.example")
+	t.Setenv("UPTERM_LOGIN_SERVER", "https://other.example")
 	a := &relayAPI{status: 503}
 	r := refreshRelayTrust(context.Background(), relayClient(t, a, relayTestOrigin), relayTestOrigin, &relayAsker{terminal: true})
-	require.Equal(t, []string{"Could not fetch " + relayTestOrigin + "'s relay keys, so plain ssh was not set up. Run upterm login --cloud-url " + relayTestOrigin + " again to retry."}, r.warnings)
+	require.Equal(t, []string{"Could not fetch " + relayTestOrigin + "'s relay keys, so plain ssh was not set up. Run upterm login --login-server " + relayTestOrigin + " again to retry."}, r.warnings)
 	relayAbsent(t, e, relayTestOrigin)
 	r = refreshRelayTrust(context.Background(), relayClient(t, a, relayTestOrigin), relayTestOrigin, &relayAsker{})
-	require.Equal(t, []string{"Plain ssh was not set up: upterm asks before it trusts a relay, and there is no terminal to ask in. Run upterm login --cloud-url " + relayTestOrigin + " in a terminal to set it up."}, r.said)
+	require.Equal(t, []string{"Plain ssh was not set up: upterm asks before it trusts a relay, and there is no terminal to ask in. Run upterm login --login-server " + relayTestOrigin + " in a terminal to set it up."}, r.said)
 	relayAbsent(t, e, relayTestOrigin)
 }
 func TestAnAuthorizedRelayRefreshesWithoutAQuestion(t *testing.T) {

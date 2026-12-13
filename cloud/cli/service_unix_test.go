@@ -53,7 +53,7 @@ func rememberingService(t *testing.T) (*cloudFixture, *fakeCloud) {
 func TestLoginRemembersItsService(t *testing.T) {
 	f, api := rememberingService(t)
 	isolateCloud(t, "")
-	_, stderr, code := f.upterm(t, "login", "--no-browser", "--cloud-url", f.origin)
+	_, stderr, code := f.upterm(t, "login", "--no-browser", "--login-server", f.origin)
 	require.Equal(t, 0, code, stderr)
 	current, err := credential.New(utils.UptermStateDir()).Current()
 	require.NoError(t, err)
@@ -85,11 +85,11 @@ func TestTheEnvironmentAndConfigOverrideTheRememberedService(t *testing.T) {
 			var env []string
 			args := []string{"host", "--as", "work", "--detach", "--accept"}
 			if source != "config" {
-				env = append(env, "UPTERM_CLOUD_URL="+a.origin)
+				env = append(env, "UPTERM_LOGIN_SERVER="+a.origin)
 			}
 			if source == "command line" {
 				chosen = c
-				args = append(args, "--cloud-url", c.origin)
+				args = append(args, "--login-server", c.origin)
 			}
 			env = append(env, "UPTERMTEST_CA_FILE="+chosen.caFile)
 			_, stderr, code := runBuilt(t, trustingBinary(t), env, append(args, "--", "true")...)
@@ -121,7 +121,7 @@ func TestLogoutForgetsTheCurrentService(t *testing.T) {
 			args := []string{"logout"}
 			if !same {
 				target, api = a, apiA
-				args = append(args, "--cloud-url", a.origin)
+				args = append(args, "--login-server", a.origin)
 			}
 			stdout, stderr, code := target.upterm(t, args...)
 			require.Equal(t, 0, code, stderr)
@@ -136,7 +136,7 @@ func TestLogoutForgetsTheCurrentService(t *testing.T) {
 				stdout, stderr, code = b.upterm(t, "host", "--as", "work", "--accept", "--", "true")
 				require.Equal(t, 1, code)
 				require.Empty(t, stdout)
-				require.Equal(t, "upterm: No Upterm Cloud service is set. Run upterm login --cloud-url URL.\n", stderr)
+				require.Equal(t, "upterm: No Upterm Cloud service is set. Run upterm login --login-server URL.\n", stderr)
 				return
 			}
 			require.Equal(t, b.origin, current)
@@ -164,7 +164,7 @@ func TestARememberedServiceWithNoLoginSaysSo(t *testing.T) {
 
 func TestAnExplicitlyEmptyCloudURLChangesNothing(t *testing.T) {
 	for _, cmd := range []string{"login", "logout", "host"} {
-		for _, flag := range [][]string{{"--cloud-url", ""}, {"--cloud-url="}} {
+		for _, flag := range [][]string{{"--login-server", ""}, {"--login-server="}} {
 			t.Run(cmd+fmt.Sprint(flag), func(t *testing.T) {
 				f, api := rememberingService(t)
 				isolateCloud(t, "")
@@ -180,7 +180,7 @@ func TestAnExplicitlyEmptyCloudURLChangesNothing(t *testing.T) {
 				stdout, stderr, code := f.upterm(t, args...)
 				require.Equal(t, 1, code)
 				require.Empty(t, stdout)
-				require.Equal(t, "upterm: --cloud-url is empty. Give the service's HTTPS origin, or leave the flag out to use the remembered service.\n", stderr)
+				require.Equal(t, "upterm: --login-server is empty. Give the service's HTTPS origin, or leave the flag out to use the remembered service.\n", stderr)
 				after, err := os.ReadFile(loginFile(t, f.origin))
 				require.NoError(t, err)
 				require.Equal(t, before, after)
@@ -204,10 +204,10 @@ func TestTheStartFailureNamesTheListForItsOwnService(t *testing.T) {
 	srv := httptest.NewTLSServer(a)
 	t.Cleanup(srv.Close)
 	saveTestLogin(t, srv.URL)
-	stdout, stderr, code := runBuilt(t, trustingBinary(t), []string{"UPTERMTEST_CA_FILE=" + writeCA(t, srv)}, "host", "--as", "work", "--cloud-url", srv.URL, "--detach", "--accept", "--", "true")
+	stdout, stderr, code := runBuilt(t, trustingBinary(t), []string{"UPTERMTEST_CA_FILE=" + writeCA(t, srv)}, "host", "--as", "work", "--login-server", srv.URL, "--detach", "--accept", "--", "true")
 	require.Equal(t, 1, code)
 	require.Empty(t, stdout)
-	require.Equal(t, "upterm: owner+work changed while starting. No session was replaced.\nRun upterm session list --cloud-url "+srv.URL+" --all to see it, then try again.\n(see "+utils.UptermLogFilePath()+")\n", stderr)
+	require.Equal(t, "upterm: owner+work changed while starting. No session was replaced.\nRun upterm session list --login-server "+srv.URL+" --all to see it, then try again.\n(see "+utils.UptermLogFilePath()+")\n", stderr)
 	require.Len(t, startsOf(t, a), 1)
 }
 
@@ -239,9 +239,9 @@ func TestConcurrentLoginAndLogoutKeepTheNewCurrentService(t *testing.T) {
 	release, err := sessiondir.LockFile(context.Background(), filepath.Join(utils.UptermStateDir(), "cloud", "current.lock"))
 	require.NoError(t, err)
 	t.Cleanup(release)
-	logoutDone := serviceCommand(t, a, "logout", "--cloud-url", a.origin)
+	logoutDone := serviceCommand(t, a, "logout", "--login-server", a.origin)
 	require.Eventually(t, func() bool { return apiA.count("/v1/logout") == 1 }, 10*time.Second, 10*time.Millisecond)
-	loginDone := serviceCommand(t, b, "login", "--no-browser", "--cloud-url", b.origin)
+	loginDone := serviceCommand(t, b, "login", "--no-browser", "--login-server", b.origin)
 	require.Eventually(t, func() bool { return apiB.count(pollPath) == 1 }, 10*time.Second, 10*time.Millisecond)
 	for label, done := range map[string]<-chan cliResult{"logout": logoutDone, "login": loginDone} {
 		select {
@@ -286,7 +286,7 @@ func TestLogoutKeepsALoginReplacedDuringItsRequest(t *testing.T) {
 			return nil, r.Context().Err()
 		}
 	}))
-	done := startCLI(t, "logout", "--cloud-url", testCloudURL)
+	done := startCLI(t, "logout", "--login-server", testCloudURL)
 	select {
 	case <-arrived:
 	case <-time.After(10 * time.Second):
