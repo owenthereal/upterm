@@ -112,7 +112,13 @@ func whoamiConfirmed(origin string) string {
 func whoamiFallback(origin string) string { return "owner at " + origin + " (expires 2034-07-09)\n" }
 func whoamiRun(t *testing.T, srv *httptest.Server, args ...string) (string, string, int) {
 	t.Helper()
-	extra := []string{"UPTERMTEST_CA_FILE=" + writeCA(t, srv)}
+	return whoamiRunWith(t, srv, nil, args...)
+}
+
+// whoamiRunWith is whoamiRun with extra in the built upterm's environment too.
+func whoamiRunWith(t *testing.T, srv *httptest.Server, extra []string, args ...string) (string, string, int) {
+	t.Helper()
+	extra = append([]string{"UPTERMTEST_CA_FILE=" + writeCA(t, srv)}, extra...)
 	if value, set := os.LookupEnv("UPTERM_LOGIN_SERVER"); set {
 		extra = append(extra, "UPTERM_LOGIN_SERVER="+value)
 	}
@@ -232,9 +238,11 @@ func TestWhoamiOutcomes(t *testing.T) {
 			}
 			current, err := store.Current()
 			require.NoError(t, err)
-			stdout, stderr, code := whoamiRun(t, srv, args...)
+			proxy, proxied := refusingProxy(t)
+			stdout, stderr, code := whoamiRunWith(t, srv, []string{"HTTPS_PROXY=" + proxy}, args...)
 			detail := fmt.Sprintf("stdout=%q stderr=%q requests=%+v", stdout, stderr, a.seen())
 			require.Equal(t, tc.wantStatus, code, detail)
+			require.Empty(t, proxied())
 			whoamiRequests(t, a, tc.requests, 0)
 			wantOut := ""
 			if tc.wantStatus == 0 {

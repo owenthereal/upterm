@@ -371,11 +371,13 @@ func TestListAllWhenNotLoggedIn(t *testing.T) {
 				args = append(args, "--login-server", srv.URL)
 				hint = "upterm login --login-server " + srv.URL
 			}
-			out, stderr, code := sessionsRun(t, srv, args...)
+			proxy, proxied := refusingProxy(t)
+			out, stderr, code := runBuilt(t, trustingBinary(t), []string{"UPTERMTEST_CA_FILE=" + writeCA(t, srv), "HTTPS_PROXY=" + proxy}, args...)
 			require.Equal(t, 1, code)
 			require.Equal(t, "upterm: Not logged in, so the sessions on your other computers are not listed. Run "+hint+".\n", stderr)
 			require.Len(t, sessionsRows(t, out), 1)
 			sessionsRequests(t, a, []string{}, 0)
+			require.Empty(t, proxied())
 		})
 	}
 }

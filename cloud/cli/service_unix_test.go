@@ -133,10 +133,12 @@ func TestLogoutForgetsTheCurrentService(t *testing.T) {
 			require.NoError(t, err)
 			if same {
 				require.Empty(t, current)
-				stdout, stderr, code = b.upterm(t, "host", "--as", "work", "--accept", "--", "true")
+				proxy, proxied := refusingProxy(t)
+				stdout, stderr, code = runBuilt(t, trustingBinary(t), []string{"UPTERMTEST_CA_FILE=" + b.caFile, "HTTPS_PROXY=" + proxy}, "host", "--as", "work", "--accept", "--", "true")
 				require.Equal(t, 1, code)
 				require.Empty(t, stdout)
 				require.Equal(t, "upterm: Not logged in to https://cloud.upterm.dev. Run upterm login first.\n(see "+utils.UptermLogFilePath()+")\n", stderr)
+				require.Empty(t, proxied())
 				return
 			}
 			require.Equal(t, b.origin, current)

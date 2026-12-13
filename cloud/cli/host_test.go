@@ -196,9 +196,11 @@ func TestCloudModeNeedsItsService(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateCloud(t, "")
-			_, stderr, code := runBuilt(t, uptermBinary(t), nil, append(append([]string{"host", "--accept"}, tc.args...), "--", "true")...)
+			proxy, proxied := refusingProxy(t)
+			_, stderr, code := runBuilt(t, uptermBinary(t), []string{"HTTPS_PROXY=" + proxy}, append(append([]string{"host", "--accept"}, tc.args...), "--", "true")...)
 			require.Equal(t, 1, code)
 			require.Equal(t, strings.ReplaceAll(tc.stderr, "LOG", utils.UptermLogFilePath()), stderr)
+			require.Empty(t, proxied())
 		})
 	}
 }
