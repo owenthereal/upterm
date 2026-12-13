@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -506,4 +507,102 @@ func TestUsageReportingForwarderDuringOffer(t *testing.T) {
 	require.Equal(t, uint64(17), records[1].PayloadBytes[usageGuestToHost][usageUnknown])
 	require.Equal(t, uint64(10000034), records[1].PayloadBytes[usageHostToGuest][usageUnknown])
 	require.Zero(t, records[1].CurrentGuests)
+}
+
+// untrack owns listener state under a shared mutex. A checkpoint's in-flight
+// offer must not retain that mutex when retirement joins the final emission.
+func TestUsageReportingUntrackDuringOffer(t *testing.T) {
+	f := newUsageBindingFixture(t, "mem")
+	identity, err := usage.NewIdentity("test-study", "", bytes.Repeat([]byte{1}, 32))
+	require.NoError(t, err)
+	output := &usagePausedOutput{entered: make(chan struct{}), resume: make(chan struct{})}
+	var firstToken string
+	f.tracker.configureReporting(identity, usageOutputFunc(func(record usage.Record) bool {
+		if record.Status == "final" && record.Registration == firstToken {
+			if f.handler.TryLock() {
+				f.handler.Unlock()
+			} else {
+				t.Error("final offered while shared handler mutex was held")
+			}
+		}
+		return output.Offer(record)
+	}))
+	t.Cleanup(func() { f.tracker.seal(time.Now()) })
+	reg, r := f.adopt()
+	firstToken = r.reporting.base.Registration
+	ln := f.bind(reg)
+	var firstClosed atomic.Bool
+	f.handler.trackListener(reg, &fenceProbeListener{Listener: ln, closed: func() {
+		if !homeRetired(reg.home) {
+			t.Error("listener closed before its ownership fence")
+		}
+		f.tracker.mu.Lock()
+		binding := f.tracker.bindings[reg.ID()]
+		f.tracker.mu.Unlock()
+		if binding != nil {
+			t.Error("listener closed before accounting binding invalidation")
+		}
+		if f.handler.TryLock() {
+			f.handler.Unlock()
+			t.Error("listener close moved outside the handler ownership lock")
+		}
+		firstClosed.Store(true)
+	}})
+	other, _, err := f.daemon.SessionManager.Register(t.Context(), &Session{
+		ID: "other-binding", NodeAddr: reg.Session.NodeAddr, HostPublicKeys: reg.Session.HostPublicKeys,
+	})
+	require.NoError(t, err)
+	ctx, _ := newTestConnContext(t)
+	ok, refusal := f.daemon.adopt(f.work, ctx, other, nil)
+	require.True(t, ok, string(refusal))
+	f.bind(other)
+	var release sync.Once
+	resume := func() { release.Do(func() { close(output.resume) }) }
+	t.Cleanup(resume)
+	g := registrationGuest(t, r, time.Now())
+	g.credit(usageHostToGuest, usageUnknown, 10000000)
+	g.exit(time.Now())
+	ticked := make(chan struct{})
+	go func() { f.tracker.checkpoint(time.Now().Add(15 * time.Minute)); close(ticked) }()
+	select {
+	case <-output.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("checkpoint did not reach enqueue")
+	}
+	firstDone := make(chan bool, 1)
+	go func() { firstDone <- f.handler.untrack(reg, "forward_cancel") }()
+	select {
+	case <-reg.home.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("untrack did not fence the home")
+	}
+	otherDone := make(chan bool, 1)
+	go func() { otherDone <- f.handler.untrack(other, "forward_cancel") }()
+	unrelatedCompleted := false
+	unrelatedReturned := false
+	select {
+	case untracked := <-otherDone:
+		unrelatedReturned = true
+		unrelatedCompleted = untracked
+	case <-time.After(3 * time.Second):
+	}
+	closedBeforeOfferJoined := firstClosed.Load()
+	resume()
+	<-ticked
+	require.True(t, <-firstDone)
+	if !unrelatedReturned {
+		require.True(t, <-otherDone)
+	}
+	require.True(t, unrelatedCompleted, "a contended summary blocked another listener's untrack")
+	require.True(t, closedBeforeOfferJoined, "untrack waited for reporting before closing its listener")
+	var records []usage.Record
+	for _, record := range output.snapshot() {
+		if record.Registration == firstToken {
+			records = append(records, record)
+		}
+	}
+	_, statuses, sequences := reportingFields(records)
+	require.Equal(t, []string{"checkpoint", "final"}, statuses)
+	require.Equal(t, []uint64{1, 2}, sequences)
+	require.Equal(t, "forward_cancel", records[1].EndReason)
 }

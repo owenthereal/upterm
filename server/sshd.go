@@ -476,16 +476,22 @@ func (l *localSessions) removeLocked(id string, lr *localRegistration, cause str
 // connection close or a store call that could block. It leaves the slot for
 // end, which releases a lease the keeper rebuilt along with reg's own.
 func (l *localSessions) fence(reg *Registration, causes ...string) {
-	var observation registrationObservation
-	defer func() { observation.emit() }()
+	l.fenceUsage(reg, causes...).emit()
+}
+
+// fenceUsage keeps the fence and lease stop atomic under the session lock,
+// while a caller holding an outer listener lock can defer measurement emission.
+func (l *localSessions) fenceUsage(reg *Registration, causes ...string) registrationObservation {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	var observation registrationObservation
 	if cur, ok := l.regs[reg.ID()]; ok && cur.home == reg.home {
 		observation = cur.home.retireUsage(causes...)
 		if cur.stopLease != nil {
 			cur.stopLease()
 		}
 	}
+	return observation
 }
 
 // discardPending drops reg's pending reservation, if it still holds the ID,

@@ -413,6 +413,8 @@ func (h *streamlocalForwardHandler) trackListener(reg *Registration, ln net.List
 // socket; so is one of another home's, however identical. reg's home is
 // retired before its listener closes.
 func (h *streamlocalForwardHandler) untrack(reg *Registration, causes ...string) bool {
+	var observation registrationObservation
+	defer func() { observation.emit() }()
 	h.Lock()
 	defer h.Unlock()
 
@@ -421,7 +423,7 @@ func (h *streamlocalForwardHandler) untrack(reg *Registration, causes ...string)
 		// Already closed, or not reg's
 		return false
 	}
-	h.sessions.fence(reg, causes...)
+	observation = h.sessions.fenceUsage(reg, causes...)
 	h.usage.invalidate(fwd.binding)
 	logger := h.logger.With("session-id", reg.ID())
 	if err := fwd.ln.Close(); err != nil {
