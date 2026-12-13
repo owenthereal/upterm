@@ -42,7 +42,8 @@ func (m *metricServer) ListenAndServe(addr string) error {
 	return m.server.ListenAndServe()
 }
 
-// prometheusProvider is a provider.Provider whose counters can carry labels.
+// prometheusProvider is a provider.Provider with optional labeled metrics and
+// bucket histograms.
 // go-kit's provider.NewPrometheusProvider registers every metric with zero
 // label names, so calling With on one of its counters panics inside
 // client_golang. Unlabeled metrics are registered exactly as go-kit does,
@@ -81,14 +82,35 @@ func (p *prometheusProvider) NewCounterWithLabels(name string, labelNames ...str
 
 // NewGauge implements provider.Provider.
 func (p *prometheusProvider) NewGauge(name string) metrics.Gauge {
+	return p.NewGaugeWithLabels(name)
+}
+
+// NewGaugeWithLabels returns a registered gauge whose With accepts the given
+// label names.
+func (p *prometheusProvider) NewGaugeWithLabels(name string, labelNames ...string) metrics.Gauge {
 	gv := prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: p.namespace,
 		Subsystem: p.subsystem,
 		Name:      name,
 		Help:      name,
-	}, []string{})
+	}, labelNames)
 	p.registerer.MustRegister(gv)
 	return kitprometheus.NewGauge(gv)
+}
+
+// NewBucketHistogram returns a registered histogram with explicit upper bounds
+// in seconds for the usage distributions. NewHistogram retains its summary
+// behavior for existing metrics.
+func (p *prometheusProvider) NewBucketHistogram(name string, bounds []float64, labelNames ...string) metrics.Histogram {
+	hv := prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: p.namespace,
+		Subsystem: p.subsystem,
+		Name:      name,
+		Help:      name,
+		Buckets:   bounds,
+	}, labelNames)
+	p.registerer.MustRegister(hv)
+	return kitprometheus.NewHistogram(hv)
 }
 
 // NewHistogram implements provider.Provider. Buckets are ignored, as in
@@ -128,3 +150,38 @@ type labelDroppingCounter struct {
 }
 
 func (c labelDroppingCounter) With(...string) metrics.Counter { return c }
+
+// newLabeledGauge drops labels for providers without labeled gauges. Callers
+// use Add for changes, so all label values fold into one active total.
+func newLabeledGauge(p provider.Provider, name string, labelNames ...string) metrics.Gauge {
+	if lp, ok := p.(interface {
+		NewGaugeWithLabels(name string, labelNames ...string) metrics.Gauge
+	}); ok {
+		return lp.NewGaugeWithLabels(name, labelNames...)
+	}
+	return labelDroppingGauge{p.NewGauge(name)}
+}
+
+type labelDroppingGauge struct {
+	metrics.Gauge
+}
+
+func (g labelDroppingGauge) With(...string) metrics.Gauge { return g }
+
+// newBucketHistogram uses explicit buckets when supported. Otherwise the
+// provider's ordinary histogram preserves observations without label calls or
+// bucket analysis.
+func newBucketHistogram(p provider.Provider, name string, bounds []float64, labelNames ...string) metrics.Histogram {
+	if hp, ok := p.(interface {
+		NewBucketHistogram(name string, bounds []float64, labelNames ...string) metrics.Histogram
+	}); ok {
+		return hp.NewBucketHistogram(name, bounds, labelNames...)
+	}
+	return labelDroppingHistogram{p.NewHistogram(name, len(bounds))}
+}
+
+type labelDroppingHistogram struct {
+	metrics.Histogram
+}
+
+func (h labelDroppingHistogram) With(...string) metrics.Histogram { return h }
