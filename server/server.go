@@ -797,6 +797,8 @@ func (s *Server) ServeListeners(ctx context.Context, ls Listeners) error {
 		return err
 	}
 
+	usage := newUsageMetrics(s.MetricsProvider)
+	tracker := newUsageTracker(usage, sessionDialListener)
 	// This node's sshd is built first: every SSH proxy answers the gate from
 	// the registrations it holds.
 	daemon := &sshd{
@@ -816,6 +818,7 @@ func (s *Server) ServeListeners(ctx context.Context, ls Listeners) error {
 		AuthorityEnabled:    s.Extensions.Enabled,
 		Protocols:           s.Extensions.Protocols,
 		delegated:           delegated,
+		usage:               tracker,
 	}
 	s.mux.Lock()
 	s.daemon = daemon
@@ -826,15 +829,18 @@ func (s *Server) ServeListeners(ctx context.Context, ls Listeners) error {
 			<-s.ctx.Done()
 			return s.ctx.Err()
 		}, func(err error) {
+			// Mark the known server stop before later interrupts close the
+			// routing proxies and induce ordinary host-disconnect cleanup.
+			tracker.stop()
 			s.cancel()
 		})
 	}
-	usage := newUsageMetrics(s.MetricsProvider)
 	{
 		cd := sidewayConnDialer{
 			NodeAddr:            s.NodeAddr,
 			SSHDDialListener:    sshdDialListener,
 			SessionDialListener: sessionDialListener,
+			usage:               tracker,
 			NeighbourDialer:     s.neighbourDialer(tcpConnDialer{}),
 			Logger:              s.Logger.With("component", "ssh-conn-dialer"),
 		}
@@ -1090,6 +1096,7 @@ func (d wsConnDialer) DialContext(_ context.Context, id *api.Identifier) (net.Co
 }
 
 type sidewayConnDialer struct {
+	usage               *usageTracker
 	NodeAddr            string
 	SSHDDialListener    SSHDDialListener
 	SessionDialListener SessionDialListener
@@ -1123,7 +1130,7 @@ func (cd sidewayConnDialer) DialContext(ctx context.Context, id *api.Identifier)
 	// Otherwise, dial to neighbour node
 	if cd.NodeAddr == addr {
 		logger.Info("dialing session")
-		return cd.SessionDialListener.DialContext(ctx, id.Id)
+		return cd.usage.dial(ctx, cd.SessionDialListener, id.Id)
 	}
 
 	logger.Info("dialing neighbour")

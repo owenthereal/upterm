@@ -27,6 +27,7 @@ const (
 type registrationUsage struct {
 	metrics                               *usageMetrics
 	clock                                 func() time.Time
+	onEnded                               func()
 	mu                                    sync.Mutex
 	summarize                             bool
 	adopted, retiredAt                    time.Time
@@ -47,6 +48,7 @@ type guestUsage struct {
 	registration *registrationUsage
 	ingress      string
 	started      time.Time
+	unresolved   bool
 	lateOnly     bool   // aggregate-only observer; never enrolled as a guest
 	bytes        uint64 // guarded by registration.mu
 	exited       bool   // guarded by registration.mu
@@ -160,6 +162,11 @@ func (g *guestUsage) credit(dir usageDirection, kind usageCategory, n int) {
 		r.mu.Unlock()
 		return
 	}
+	if g.unresolved {
+		r.mu.Unlock()
+		r.metrics.unresolvedBytes.Add(float64(n))
+		return
+	}
 	if r.frozen {
 		r.mu.Unlock()
 		r.metrics.lateBytes.Add(float64(n))
@@ -194,6 +201,10 @@ func (g *guestUsage) exit(now time.Time) {
 		return
 	}
 	g.exited = true
+	if g.unresolved {
+		r.mu.Unlock()
+		return
+	}
 	if !r.frozen {
 		r.total.CurrentGuests--
 		r.total.HasLastGuestExit = true
@@ -297,6 +308,9 @@ func (r *registrationUsage) emitTransition(transition registrationTransition) {
 		r.metrics.currentRegistrations.With("state", "draining").Add(transition.drainingDelta)
 	}
 	if transition.ended {
+		if r.onEnded != nil {
+			r.onEnded()
+		}
 		r.metrics.registrations.With("event", "ended").Add(1)
 	}
 }

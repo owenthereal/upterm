@@ -101,6 +101,7 @@ type sshd struct {
 	// gone. The other calls to end don't run it.
 	onEnded func(reg *Registration)
 
+	usage          *usageTracker
 	work           *sshSessionWork
 	server         *ssh.Server
 	sessions       *localSessions
@@ -218,7 +219,7 @@ func (l *localSessions) add(work *sshWorkRef, reg *Registration, conn io.Closer)
 		if w.epoch != w.owner.epoch || w.owner.refusedLocked() {
 			return nil, ErrLeaseLost
 		}
-		w.fence = reg.home.retire
+		w.fence = func(cause string) { reg.home.retire(cause) }
 	}
 
 	l.mu.Lock()
@@ -259,7 +260,7 @@ func (l *localSessions) add(work *sshWorkRef, reg *Registration, conn io.Closer)
 			// The home goes before the connection, so nothing that finds it
 			// held outlives the close.
 			closeConn: func() {
-				l.fence(reg)
+				l.fence(reg, "lease_lost")
 				_ = conn.Close()
 			},
 			replace: l.replace,
@@ -268,7 +269,7 @@ func (l *localSessions) add(work *sshWorkRef, reg *Registration, conn io.Closer)
 		}
 	}
 	if ok && cur.home != home {
-		cur.home.retire()
+		cur.home.retire("superseded")
 	}
 	l.regs[reg.ID()] = lr
 	if !ok {
@@ -358,7 +359,7 @@ func (l *localSessions) reconcile(work *sshWorkRef, epoch, index uint64, entries
 		switch {
 		case ok && sameIdentity(cur.Session, reg.Session):
 		case ok && !heldByOwnLease(cur, reg) && cur.Session.Generation >= reg.Generation():
-			l.removeLocked(id, lr)
+			l.removeLocked(id, lr, "superseded")
 			ended = append(ended, superseded{lr.conn, reg, cur.Session})
 		default:
 			reportLossLocked(lr, epoch, index)
@@ -423,7 +424,7 @@ func (l *localSessions) confirm(work *sshWorkRef, reg *Registration) error {
 	var handle *Registration
 	if ok && lr.reg.Same(reg) && lr.home == reg.home {
 		handle = lr.reg
-		l.removeLocked(reg.ID(), lr)
+		l.removeLocked(reg.ID(), lr, "superseded")
 	}
 	l.mu.Unlock()
 	// Otherwise reconcile, or a takeover on this node, has already ended it.
@@ -455,8 +456,8 @@ func reportLossLocked(lr *localRegistration, epoch, index uint64) {
 // registration has superseded: it retires its home and stops its keeper. The
 // caller holds l.mu, and closes the slot's connection and releases its
 // handles once it has let go, so both come after the home is retired.
-func (l *localSessions) removeLocked(id string, lr *localRegistration) {
-	lr.home.retire()
+func (l *localSessions) removeLocked(id string, lr *localRegistration, cause string) {
+	lr.home.retire(cause)
 	delete(l.regs, id)
 	l.gauge.Add(-1)
 	if lr.stopLease != nil {
@@ -467,11 +468,11 @@ func (l *localSessions) removeLocked(id string, lr *localRegistration) {
 // fence retires reg's home, and stops its keeper, before a listener close, a
 // connection close or a store call that could block. It leaves the slot for
 // end, which releases a lease the keeper rebuilt along with reg's own.
-func (l *localSessions) fence(reg *Registration) {
+func (l *localSessions) fence(reg *Registration, causes ...string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if cur, ok := l.regs[reg.ID()]; ok && cur.home == reg.home {
-		cur.home.retire()
+		cur.home.retire(causes...)
 		if cur.stopLease != nil {
 			cur.stopLease()
 		}
@@ -485,7 +486,7 @@ func (l *localSessions) discardPending(reg *Registration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if cur, ok := l.regs[reg.ID()]; ok && cur.reg.pending && cur.home == reg.home {
-		l.removeLocked(reg.ID(), cur)
+		l.removeLocked(reg.ID(), cur, "host_disconnect")
 	}
 }
 
@@ -535,7 +536,7 @@ func (l *localSessions) end(reg *Registration) {
 		// The keeper is stopped before the release below, so it can't take
 		// that release for a lost lease and rebuild the entry, and the home
 		// is retired before it.
-		l.removeLocked(reg.ID(), cur)
+		l.removeLocked(reg.ID(), cur, "host_disconnect")
 		release = []*Registration{cur.reg}
 		if cur.reg.lease != reg.lease {
 			release = append(release, reg)
@@ -602,6 +603,7 @@ func (s *sshd) Shutdown() error {
 	}
 	work, ln := s.work, s.ln
 	s.mux.Unlock()
+	s.usage.stop()
 	return work.stop(ln)
 }
 
@@ -629,6 +631,7 @@ func (s *sshd) Serve(ln net.Listener) error {
 	s.sessions = sessions
 	s.authorities = &localAuthorityRegistry{sessions: sessions}
 	s.forwardHandler = sh
+	sh.usage = s.usage
 	s.ln = once
 	s.server = &ssh.Server{
 		HostSigners: signers,
@@ -804,6 +807,7 @@ func (s *sshd) adopt(work *sshWorkRef, ctx ssh.Context, reg *Registration, conn 
 		s.sessions.end(reg)
 		return false, nil
 	}
+	s.usage.adopt(reg.home, time.Now())
 	// Only a capable host's connection is pinged: it redials when the ping
 	// closes the connection, and a legacy host can't, so closing its
 	// connection would end its session for good.

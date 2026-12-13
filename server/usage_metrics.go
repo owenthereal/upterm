@@ -23,6 +23,8 @@ type usageMetrics struct {
 	registrationSeconds  metrics.Histogram
 	firstGuestSeconds    metrics.Histogram
 	lateBytes            metrics.Counter
+	unresolvedGuests     metrics.Counter
+	unresolvedBytes      metrics.Counter
 }
 
 func newUsageMetrics(p provider.Provider) *usageMetrics {
@@ -43,6 +45,8 @@ func newUsageMetrics(p provider.Provider) *usageMetrics {
 		guestSeconds:         newBucketHistogram(p, "usage_guest_seconds", []float64{1, 5, 15, 60, 300, 900, 3600, 14400, 86400}, "ingress"),
 		registrationSeconds:  newBucketHistogram(p, "usage_registration_seconds", []float64{1, 5, 15, 60, 300, 900, 3600, 14400, 86400}),
 		firstGuestSeconds:    newBucketHistogram(p, "usage_first_guest_seconds", []float64{1, 5, 15, 60, 300, 900, 3600, 14400, 86400}),
+		unresolvedGuests:     newLabeledCounter(p, "usage_unresolved_guests_total"),
+		unresolvedBytes:      newLabeledCounter(p, "usage_unresolved_bytes_total"),
 		lateBytes:            newLabeledCounter(p, "usage_late_bytes_total"),
 	}
 }

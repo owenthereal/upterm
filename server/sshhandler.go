@@ -106,6 +106,7 @@ func newStreamlocalForwardHandler(
 }
 
 type streamlocalForwardHandler struct {
+	usage               *usageTracker
 	work                *sshSessionWork
 	sessionManager      *SessionManager
 	sessionDialListener SessionDialListener
@@ -119,8 +120,9 @@ type streamlocalForwardHandler struct {
 // the session ID, which a newer registration of the same ID binds after a
 // takeover, so the listener is kept with the registration that bound it.
 type forward struct {
-	reg *Registration
-	ln  net.Listener
+	reg     *Registration
+	ln      net.Listener
+	binding *usageBinding
 }
 
 func (h *streamlocalForwardHandler) listen(ctx ssh.Context, ln net.Listener, reg *Registration, logger *slog.Logger) error {
@@ -285,19 +287,26 @@ func (h *streamlocalForwardHandler) handle(work *sshWorkRef, ctx ssh.Context, sr
 		// ctx is the host's connection, which can outlive the tunnel: a cancel
 		// or a takeover closes the listener while the host stays. The
 		// interrupt ends this actor too, so the group ends with the listener.
+		closeForward := func() {
+			cause := "other"
+			if ctx.Err() != nil {
+				cause = "host_disconnect"
+			}
+			h.closeListener(reg, cause)
+		}
 		var g run.Group
 		{
 			execute, interrupt := run.ContextHandler(ctx)
 			g.Add(execute, func(err error) {
 				interrupt(err)
-				h.closeListener(reg)
+				closeForward()
 			})
 		}
 		{
 			g.Add(func() error {
 				return h.listen(ctx, ln, reg, logger)
 			}, func(err error) {
-				h.closeListener(reg)
+				closeForward()
 			})
 		}
 
@@ -327,7 +336,7 @@ func (h *streamlocalForwardHandler) handle(work *sshWorkRef, ctx ssh.Context, sr
 			h.logger.Warn("rejected cancel for session not created on this connection", "session-id", sessionID)
 			return false, []byte("session not created on this connection")
 		}
-		h.closeListener(reg)
+		h.closeListener(reg, "forward_cancel")
 
 		return true, nil
 
@@ -362,6 +371,7 @@ func (h *streamlocalForwardHandler) bind(work *sshWorkRef, reg *Registration) (n
 	}
 	var evicted *Registration
 	if fwd, ok := h.forwards[reg.ID()]; ok && !h.sessions.active(fwd.reg) {
+		h.usage.invalidate(fwd.binding)
 		if err := fwd.ln.Close(); err != nil {
 			h.logger.Error("error closing a replaced registration's listener", "error", err, "session-id", reg.ID())
 		}
@@ -370,7 +380,7 @@ func (h *streamlocalForwardHandler) bind(work *sshWorkRef, reg *Registration) (n
 	}
 	ln, err := h.sessionDialListener.Listen(reg.ID())
 	if err == nil {
-		h.forwards[reg.ID()] = forward{reg: reg, ln: ln}
+		h.forwards[reg.ID()] = forward{reg: reg, ln: ln, binding: h.usage.publish(reg.ID(), reg.home)}
 	}
 	h.Unlock()
 
@@ -391,7 +401,10 @@ func (h *streamlocalForwardHandler) bind(work *sshWorkRef, reg *Registration) (n
 func (h *streamlocalForwardHandler) trackListener(reg *Registration, ln net.Listener) {
 	h.Lock()
 	defer h.Unlock()
-	h.forwards[reg.ID()] = forward{reg: reg, ln: ln}
+	if previous, ok := h.forwards[reg.ID()]; ok {
+		h.usage.invalidate(previous.binding)
+	}
+	h.forwards[reg.ID()] = forward{reg: reg, ln: ln, binding: h.usage.publish(reg.ID(), reg.home)}
 }
 
 // untrack closes reg's listener and stops tracking it, and reports whether reg
@@ -399,7 +412,7 @@ func (h *streamlocalForwardHandler) trackListener(reg *Registration, ln net.List
 // alone, so a replaced registration's late cleanup can't close its successor's
 // socket; so is one of another home's, however identical. reg's home is
 // retired before its listener closes.
-func (h *streamlocalForwardHandler) untrack(reg *Registration) bool {
+func (h *streamlocalForwardHandler) untrack(reg *Registration, causes ...string) bool {
 	h.Lock()
 	defer h.Unlock()
 
@@ -408,7 +421,8 @@ func (h *streamlocalForwardHandler) untrack(reg *Registration) bool {
 		// Already closed, or not reg's
 		return false
 	}
-	h.sessions.fence(reg)
+	h.sessions.fence(reg, causes...)
+	h.usage.invalidate(fwd.binding)
 	logger := h.logger.With("session-id", reg.ID())
 	if err := fwd.ln.Close(); err != nil {
 		logger.Error("error closing listener", "error", err)
@@ -421,8 +435,8 @@ func (h *streamlocalForwardHandler) untrack(reg *Registration) bool {
 
 // closeListener closes reg's listener and ends reg, before it returns: a
 // host's cancel is answered only once its registration is released.
-func (h *streamlocalForwardHandler) closeListener(reg *Registration) {
-	if h.untrack(reg) {
+func (h *streamlocalForwardHandler) closeListener(reg *Registration, causes ...string) {
+	if h.untrack(reg, causes...) {
 		// Outside the lock: ending releases the store entry, and a Consul call
 		// can be slow.
 		h.sessions.end(reg)
