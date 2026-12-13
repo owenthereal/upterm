@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/owenthereal/upterm/internal/usage"
@@ -27,6 +28,7 @@ type usageTracker struct {
 	schedulerStop chan struct{}
 	schedulerDone chan struct{}
 	sealDone      chan struct{}
+	cutoff        atomic.Pointer[time.Time]
 }
 
 type usageBinding struct {
@@ -58,6 +60,7 @@ func (t *usageTracker) adopt(h *localHome, now time.Time) {
 		return
 	}
 	r := newRegistrationUsage(t.metrics, now)
+	r.cutoff = &t.cutoff
 	t.adopted = true
 	if t.identity != nil && t.output != nil {
 		r.summarize = true

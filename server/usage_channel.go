@@ -32,7 +32,7 @@ func newChannelUsage(g *guestUsage, channelType string, guestOpened bool) *chann
 	}
 	r := g.registration
 	r.mu.Lock()
-	count := !g.exited && !g.unresolved && !g.lateOnly && !r.frozen
+	count := !g.exited && !g.unresolved && !g.lateOnly && !r.accountingClosed()
 	if count {
 		r.total.Channels[index]++
 	}
@@ -69,7 +69,7 @@ func (c *channelUsage) acceptedRequest(req *ssh.Request, awaited, ok bool) {
 	r := g.registration
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if g.exited || g.unresolved || g.lateOnly || r.frozen || c.category.Load() != uint32(usageUnknown) {
+	if g.exited || g.unresolved || g.lateOnly || r.accountingClosed() || c.category.Load() != uint32(usageUnknown) {
 		return
 	}
 	c.category.Store(uint32(kind))

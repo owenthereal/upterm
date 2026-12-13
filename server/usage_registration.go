@@ -2,6 +2,7 @@ package server
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/owenthereal/upterm/internal/usage"
@@ -26,6 +27,7 @@ const (
 // summarize and clock are set at adoption, before publishing the registration.
 type registrationUsage struct {
 	metrics                               *usageMetrics
+	cutoff                                *atomic.Pointer[time.Time]
 	clock                                 func() time.Time
 	onEnded                               func()
 	reporting                             *registrationReporting
@@ -72,7 +74,7 @@ func (r *registrationUsage) reserve() *usagePin {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.retired {
+	if r.retired || r.accountingClosed() {
 		return nil
 	}
 	r.refs++
@@ -89,7 +91,7 @@ func (p *usagePin) begin(ingress Ingress, now time.Time) *guestUsage {
 	}
 	r := p.registration
 	r.mu.Lock()
-	if p.consumed || r.frozen {
+	if p.consumed || r.accountingClosed() {
 		r.mu.Unlock()
 		return nil
 	}
@@ -126,7 +128,7 @@ func (p *usagePin) beginLate() *guestUsage {
 	r := p.registration
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if p.consumed || !r.frozen {
+	if p.consumed || !r.accountingClosed() {
 		return nil
 	}
 	p.consumed = true
@@ -169,7 +171,7 @@ func (g *guestUsage) credit(dir usageDirection, kind usageCategory, n int) {
 		r.metrics.unresolvedBytes.Add(float64(n))
 		return
 	}
-	if r.frozen {
+	if r.accountingClosed() {
 		r.mu.Unlock()
 		r.metrics.lateBytes.Add(float64(n))
 		return
@@ -208,7 +210,7 @@ func (g *guestUsage) exit(now time.Time) {
 		r.mu.Unlock()
 		return
 	}
-	if !r.frozen {
+	if !r.accountingClosed() {
 		r.total.CurrentGuests--
 		r.total.HasLastGuestExit = true
 		r.total.LastGuestExitDelay = now.Sub(r.adopted)
@@ -257,7 +259,12 @@ func (r *registrationUsage) retireUsage(reason string, now time.Time) registrati
 		return registrationObservation{}
 	}
 	r.mu.Lock()
-	transition := r.retireLocked(reason, now)
+	var transition registrationTransition
+	if cutoff := r.cutoffTime(); cutoff != nil {
+		transition = r.freezeLocked(*cutoff)
+	} else {
+		transition = r.retireLocked(reason, now)
+	}
 	r.mu.Unlock()
 	return registrationObservation{registration: r, transition: transition}
 }
@@ -273,9 +280,14 @@ func (r *registrationUsage) freezeUsage(now time.Time) registrationObservation {
 		return registrationObservation{}
 	}
 	r.mu.Lock()
+	transition := r.freezeLocked(now)
+	r.mu.Unlock()
+	return registrationObservation{registration: r, transition: transition, cutoff: true}
+}
+
+func (r *registrationUsage) freezeLocked(now time.Time) registrationTransition {
 	if r.finished {
-		r.mu.Unlock()
-		return registrationObservation{registration: r, cutoff: true}
+		return registrationTransition{}
 	}
 	r.frozen, r.incomplete = true, true
 	transition := r.retireLocked("shutdown", now)
@@ -285,9 +297,19 @@ func (r *registrationUsage) freezeUsage(now time.Time) registrationObservation {
 		transition.ended = true
 		transition.drainingDelta--
 	}
-	r.mu.Unlock()
-	return registrationObservation{registration: r, transition: transition, cutoff: true}
+	return transition
 }
+
+// A producer linearizes at this load while holding its registration lock.
+// Seal publishes once, then joins mutations already past that boundary by
+// acquiring each registration lock before constructing the final snapshots.
+func (r *registrationUsage) cutoffTime() *time.Time {
+	if r.cutoff == nil {
+		return nil
+	}
+	return r.cutoff.Load()
+}
+func (r *registrationUsage) accountingClosed() bool { return r.frozen || r.cutoffTime() != nil }
 
 func (r *registrationUsage) totals() usage.Totals {
 	r.mu.Lock()
@@ -326,7 +348,7 @@ func (r *registrationUsage) retireLocked(reason string, now time.Time) registrat
 }
 
 func (r *registrationUsage) finishLocked(now time.Time) registrationTransition {
-	if !r.retired || r.finished || r.refs != 0 {
+	if !r.retired || r.finished || r.refs != 0 || !r.frozen && r.cutoffTime() != nil {
 		return registrationTransition{}
 	}
 	r.finished = true

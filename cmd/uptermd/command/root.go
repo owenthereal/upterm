@@ -17,6 +17,7 @@ import (
 	"github.com/owenthereal/upterm/internal/envexpand"
 	"github.com/owenthereal/upterm/internal/logging"
 	"github.com/owenthereal/upterm/internal/sourcecheck"
+	"github.com/owenthereal/upterm/internal/usage"
 	"github.com/owenthereal/upterm/routing"
 	"github.com/owenthereal/upterm/server"
 	"github.com/owenthereal/upterm/utils"
@@ -187,6 +188,12 @@ func RootWith(ext *Extension) *cobra.Command {
 	cmd.PersistentFlags().String("consul-session-ttl", server.DefaultSessionTTL.String(), "consul session TTL for routing mode 'consul'")
 
 	cmd.PersistentFlags().String("sentry-dsn", "", "Sentry DSN for error tracking")
+	cmd.PersistentFlags().Bool("usage-reporting", false, "enable pseudonymous host usage summaries")
+	cmd.PersistentFlags().String("usage-scope", "", "usage deployment scope: 1-64 letters, digits, dot, underscore or hyphen")
+	cmd.PersistentFlags().String("usage-region", "", "usage region (default unknown)")
+	cmd.PersistentFlags().String("usage-hmac-key-file", "", "dedicated base64 measurement key file; otherwise UPTERMD_USAGE_HMAC_KEY")
+	cmd.PersistentFlags().String("usage-otlp-endpoint", "", "explicit HTTPS Sentry OTLP logs endpoint")
+	cmd.PersistentFlags().String("usage-otlp-key-file", "", "Sentry project client key file; otherwise UPTERMD_USAGE_OTLP_KEY")
 
 	cmd.AddCommand(versionCmd())
 
@@ -256,9 +263,8 @@ func (cmd *rootCmd) RunE(c *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = logger.Close()
-	}()
+	var reporting *usage.Reporting
+	defer func() { closeUsage(reporting, logger.Close) }()
 
 	c.SetContext(uptermctx.WithLogger(c.Context(), logger))
 
@@ -286,11 +292,17 @@ func (cmd *rootCmd) RunE(c *cobra.Command, args []string) error {
 		opt.Extensions = extensions
 	}
 
+	reporting = resolveUsage(v, opt.SentryDSN)
+	if reporting.Reason() != "" {
+		logger.Warn(usageConfigWarning, "reason", reporting.Reason())
+	}
+	runCtx := usage.WithReporting(c.Context(), reporting)
+
 	// Start covers the whole lifetime, so this is no longer only a startup
 	// failure: a shutdown that could not delete this node's sessions arrives
 	// here too, and calling that "failed to start" sends whoever reads the log
 	// to the wrong end of the run.
-	if err := server.Start(c.Context(), opt, logger.Logger); err != nil {
+	if err := server.Start(runCtx, opt, logger.Logger); err != nil {
 		logger.Error("uptermd exited with an error", "error", err)
 		if failed := started.failure(); failed != nil && errors.Is(err, failed) {
 			return fmt.Errorf("uptermd: extension %s: %w", cmd.ext.Name, failed)

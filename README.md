@@ -761,6 +761,75 @@ Comma-separated lists are split before expansion, so a substituted value is alwa
 
 If an existing configuration value contains a literal `${`, escape it as `$${`.
 
+### Optional relay usage summaries
+
+Self-hosted `uptermd` instances expose aggregate usage metrics through the
+existing `--metric-addr` endpoint. Pseudonymous host registration summaries
+are **off by default**. Enable them only when you want to send measurement
+records to an explicitly configured Sentry OTLP Logs project:
+
+| Option | Environment variable | Meaning |
+| --- | --- | --- |
+| `--usage-reporting` | `UPTERMD_USAGE_REPORTING` | Enable summaries; default `false`. |
+| `--usage-scope` | `UPTERMD_USAGE_SCOPE` | Required deployment scope. |
+| `--usage-region` | `UPTERMD_USAGE_REGION` | Optional region; default `unknown`. |
+| `--usage-hmac-key-file` | `UPTERMD_USAGE_HMAC_KEY_FILE` | File containing the dedicated measurement key. |
+| `--usage-otlp-endpoint` | `UPTERMD_USAGE_OTLP_ENDPOINT` | Required HTTPS project OTLP Logs endpoint. |
+| `--usage-otlp-key-file` | `UPTERMD_USAGE_OTLP_KEY_FILE` | File containing the explicit Sentry project client key. |
+
+Scope and region accept 1–64 ASCII letters, digits, dots, underscores or
+hyphens. The non-secret text options support the variable expansion above,
+once, only when reporting is enabled. Unused reporting placeholders and
+credential files are untouched while disabled.
+
+The two **raw secret environment variables** are `UPTERMD_USAGE_HMAC_KEY` and
+`UPTERMD_USAGE_OTLP_KEY`. Each is used only when its corresponding file path is
+omitted. File precedence is independent for the two keys, so mixed sources
+work. A bad explicit file disables reporting without falling back to the
+environment. Raw keys have no CLI flags or configuration-file keys and are
+never expanded. Runtime secret injection works without a shell or a mount.
+
+Use a dedicated, cryptographically random **32-byte HMAC key**, encoded once
+with standard base64. Supply the project client key literally. Each input is
+limited to 4 KiB before removing one trailing LF or CRLF. Share the measurement
+key only among relays in the same scope; rotate it when measurements should
+no longer link. Never reuse SSH keys, project credentials or a diagnostic DSN
+as the measurement key. An explicitly supplied OTLP project key may match the
+public key in your diagnostic DSN. `--sentry-dsn`, `SENTRY_DSN` and
+`UPTERMD_SENTRY_DSN` control diagnostics independently: none enables summaries
+or supplies an OTLP key. Invalid reporting configuration produces one fixed
+warning and invalid configuration health while the relay continues serving.
+
+Summaries contain cumulative payload, guest and channel counts, timing,
+peaks, completeness and scoped pseudonyms for each adopted host registration.
+They include a final even for a host with no guests. A 15-minute check attempts
+a checkpoint only after at least 10,000,000 additional payload bytes. Units
+are decimal: MB = 1,000,000 bytes and GB = 1,000,000,000 bytes. Guest exposure
+counts use strict crossings above 1, 5 and 10 GB. These measurements never
+limit admission or forwarding.
+
+Transport stream bytes and guest payload are separate views; do not add them.
+Guest payload counts successful channel writes once at the serving home,
+including stderr. Shared SSH listeners cannot reliably distinguish native SSH
+from bridged WebSocket guests, so that ingress remains unknown. WebSocket
+stream metrics can overlap the SSH bridge's stream metrics. Early bytes sent
+before a successful shell, exec or SFTP reply is observed remain unclassified.
+
+Records omit IPs, raw session/account identities, keys, commands, filenames,
+destinations and payload. They are pseudonymous, not anonymous: timing can
+still correlate with other logs. Restrict access and retention accordingly.
+Delivery uses one bounded queue (256 records, 512 KiB accounted storage) and
+one batch of at most 32 records and 128 KiB before compression. Finals take
+priority; network failures, overload and process loss can drop records. There
+is no disk spool or replay. Shutdown freezes unfinished records as incomplete
+and shares the existing shutdown/diagnostic flush budget. Endpoint
+acknowledgement does not prove later ingestion or retrieval; these summaries
+are unsuitable for billing or enforcement.
+
+Set `--usage-reporting=false` or `UPTERMD_USAGE_REPORTING=false` to disable
+summaries. Aggregate metrics and independently configured diagnostics remain
+available.
+
 ### Heroku
 
 You can deploy an [Upterm server](https://github.com/owenthereal/upterm/tree/master/cmd/uptermd) (a.k.a. `uptermd`) to [Heroku](https://heroku.com).
@@ -1049,6 +1118,19 @@ Available metrics:
 - `routing_connection_duration_seconds` (Histogram) - Connection duration in seconds
 - `routing_errors_count` (Counter) - Total number of connection errors
 - `routing_connection_timeout_count` (Counter) - Number of connections that timed out during establishment
+
+Additional `usage_*` families expose connection outcomes, authentication and
+connection durations, SSH/WebSocket stream bytes, adopted/active/draining
+registrations, guest counts and durations, channel opens and directional guest
+payload. `usage_unresolved_*` and `usage_late_bytes_total` identify accounting
+gaps and writes after cutoff. Optional reporting adds `usage_summary_due_total`,
+`usage_checkpoint_skipped_total`, `usage_incomplete_total`,
+`usage_configuration{state="disabled|invalid|enabled"}`,
+`usage_export_records_total{status,outcome}`, `usage_export_queue_records` and
+`usage_export_queue_bytes`. Labels use bounded categories, without session or
+client identities. Queue acceptance (`enqueued`) is intermediate; exclude it
+when summing final delivery/loss outcomes. See [Optional relay usage
+summaries](#optional-relay-usage-summaries) for counting and privacy limits.
 
 ## :balance_scale: Comparison with Prior Arts
 

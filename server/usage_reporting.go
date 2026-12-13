@@ -119,7 +119,7 @@ func (r *registrationUsage) checkpoint(now time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	r.mu.Lock()
-	if r.finished || now.Before(p.nextDue) {
+	if r.finished || r.accountingClosed() || now.Before(p.nextDue) {
 		r.mu.Unlock()
 		return
 	}
@@ -208,6 +208,9 @@ func (t *usageTracker) seal(now time.Time) {
 		return
 	}
 	t.sealed = true
+	cutoff := now
+	t.cutoff.CompareAndSwap(nil, &cutoff)
+	now = *t.cutoff.Load()
 	t.sealDone = make(chan struct{})
 	if t.schedulerStop != nil {
 		close(t.schedulerStop)
@@ -230,4 +233,24 @@ func (t *usageTracker) seal(now time.Time) {
 		<-t.schedulerDone
 	}
 	close(t.sealDone)
+}
+
+// serverUsage joins the accounting and delivery lifetimes for one run.
+type serverUsage struct {
+	tracker   *usageTracker
+	reporting *usage.Reporting
+}
+
+func (u *serverUsage) beginStop() {
+	if u != nil {
+		u.reporting.BeginStop(time.Now())
+	}
+}
+func (u *serverUsage) seal() {
+	if u == nil {
+		return
+	}
+	u.beginStop()
+	u.tracker.seal(time.Now())
+	u.reporting.Seal()
 }
