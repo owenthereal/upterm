@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -498,7 +499,7 @@ func TestUsageReportingForwarderDuringOffer(t *testing.T) {
 	close(output.resume)
 	<-ticked
 	cancel()
-	forwardTestReceive(t, done)
+	require.ErrorIs(t, forwardTestReceive(t, done), context.Canceled)
 	r.retire("host_disconnect", time.Now())
 	records := output.snapshot()
 	require.Len(t, records, 2)

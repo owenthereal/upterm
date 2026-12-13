@@ -61,6 +61,16 @@ func newSink(t *testing.T, server *httptest.Server, client *http.Client) *Sink {
 	return sink
 }
 
+func drainRequest(t *testing.T, r *http.Request) {
+	t.Helper()
+	if _, err := io.Copy(io.Discard, r.Body); err != nil {
+		t.Errorf("read request body: %v", err)
+	}
+	if err := r.Body.Close(); err != nil {
+		t.Errorf("close request body: %v", err)
+	}
+}
+
 type receivedRequest struct {
 	header           http.Header
 	method, path     string
@@ -71,14 +81,16 @@ type receivedRequest struct {
 func captureRequest(ch chan<- receivedRequest) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		got := receivedRequest{header: r.Header.Clone(), method: r.Method, path: r.URL.Path}
-		defer r.Body.Close()
+		defer func() { _ = r.Body.Close() }()
 		got.compressed, got.err = io.ReadAll(r.Body)
 		if got.err == nil {
 			var z *gzip.Reader
 			z, got.err = gzip.NewReader(bytes.NewReader(got.compressed))
 			if got.err == nil {
 				got.body, got.err = io.ReadAll(z)
-				z.Close()
+				if closeErr := z.Close(); got.err == nil {
+					got.err = closeErr
+				}
 			}
 		}
 		ch <- got
@@ -232,8 +244,7 @@ func TestUsageOTLPResponse(t *testing.T) {
 			var requests atomic.Int32
 			server, client := receiver(t, func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
-				io.Copy(io.Discard, r.Body)
-				r.Body.Close()
+				drainRequest(t, r)
 				contentType := tc.contentType
 				if contentType == "" {
 					contentType = "application/x-protobuf"
@@ -250,10 +261,16 @@ func TestUsageOTLPResponse(t *testing.T) {
 				w.WriteHeader(tc.status)
 				if tc.encoding == "gzip" {
 					z := gzip.NewWriter(w)
-					z.Write(tc.body)
-					z.Close()
+					if _, err := z.Write(tc.body); err != nil {
+						t.Errorf("write gzip response: %v", err)
+					}
+					if err := z.Close(); err != nil {
+						t.Errorf("finish gzip response: %v", err)
+					}
 				} else {
-					w.Write(tc.body)
+					if _, err := w.Write(tc.body); err != nil {
+						t.Errorf("write response: %v", err)
+					}
 				}
 			})
 			r := recordFixture(t)
@@ -278,8 +295,7 @@ func TestUsageOTLPRedirect(t *testing.T) {
 					return
 				}
 				sourceRequests.Add(1)
-				io.Copy(io.Discard, r.Body)
-				r.Body.Close()
+				drainRequest(t, r)
 				http.Redirect(w, r, location, status)
 			})
 			for _, destination := range []string{target.URL, source.URL + "/redirected"} {
@@ -319,8 +335,7 @@ func TestUsageOTLPBounds(t *testing.T) {
 	var requests atomic.Int32
 	server, client := receiver(t, func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
-		io.Copy(io.Discard, r.Body)
-		r.Body.Close()
+		drainRequest(t, r)
 		w.Header().Set("Content-Type", "application/x-protobuf")
 	})
 	sink := newSink(t, server, client)
@@ -385,8 +400,7 @@ func TestUsageOTLPCancellation(t *testing.T) {
 			exited := make(chan struct{})
 			server, client := receiver(t, func(w http.ResponseWriter, r *http.Request) {
 				defer close(exited)
-				io.Copy(io.Discard, r.Body)
-				r.Body.Close()
+				drainRequest(t, r)
 				if phase == "body" {
 					w.Header().Set("Content-Type", "application/x-protobuf")
 					w.WriteHeader(200)
@@ -424,8 +438,7 @@ func TestUsageOTLPCancellation(t *testing.T) {
 
 func TestUsageOTLPTimeoutAndTransport(t *testing.T) {
 	server, client := receiver(t, func(w http.ResponseWriter, r *http.Request) {
-		io.Copy(io.Discard, r.Body)
-		r.Body.Close()
+		drainRequest(t, r)
 		<-r.Context().Done()
 	})
 	sink := newSink(t, server, client)
@@ -439,8 +452,7 @@ func TestUsageOTLPTimeoutAndTransport(t *testing.T) {
 func TestUsageOTLPRetryDate(t *testing.T) {
 	until := time.Now().Add(time.Minute).UTC().Truncate(time.Second)
 	server, client := receiver(t, func(w http.ResponseWriter, r *http.Request) {
-		io.Copy(io.Discard, r.Body)
-		r.Body.Close()
+		drainRequest(t, r)
 		w.Header().Set("Retry-After", until.Format(http.TimeFormat))
 		w.WriteHeader(503)
 	})

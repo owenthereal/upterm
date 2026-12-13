@@ -412,7 +412,7 @@ func TestUsageConfigCommand(t *testing.T) {
 					if err != nil {
 						return false
 					}
-					defer response.Body.Close()
+					defer func() { _ = response.Body.Close() }()
 					return response.StatusCode == http.StatusOK
 				}, 5*time.Second, 10*time.Millisecond)
 				cancel()
@@ -423,13 +423,14 @@ func TestUsageConfigCommand(t *testing.T) {
 					t.Fatal("command did not stop")
 				}
 			}
-			if mode == "disabled" {
+			switch mode {
+			case "disabled":
 				require.Nil(t, r)
 				require.NotContains(t, log.String(), usageConfigWarning)
-			} else if mode == "invalid" {
+			case "invalid":
 				require.Equal(t, "credentials", r.Reason())
 				require.Equal(t, 1, strings.Count(log.String(), usageConfigWarning))
-			} else {
+			default:
 				require.NotNil(t, r.Identity)
 			}
 			require.True(t, r.Start(nil) == nil, "command must close the reporting run")

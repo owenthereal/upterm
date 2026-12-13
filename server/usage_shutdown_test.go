@@ -237,8 +237,8 @@ func TestUsageShutdownBudget(t *testing.T) {
 		require.Equal(t, uint64(41), sink.snapshot()[0].Bytes)
 		require.Equal(t, uint64(1), sink.snapshot()[0].CurrentGuests)
 		select {
-		case <-done:
-			t.Fatal("cleanup deadline was bypassed")
+		case err := <-done:
+			t.Fatalf("cleanup deadline was bypassed: %v", err)
 		default:
 		}
 		time.Sleep(3 * time.Second)
@@ -404,8 +404,11 @@ func TestUsageShutdownLiveGatedGuest(t *testing.T) {
 			}
 			home.home.retire("host_disconnect") // The normal Home.Done retirement path.
 			require.False(t, home.home.Held())
-			gone := make(chan error, 1)
-			go func() { gone <- client.Wait() }()
+			gone := make(chan struct{})
+			go func() {
+				_ = client.Wait()
+				close(gone)
+			}()
 			select {
 			case <-gone:
 			case <-time.After(time.Second):
@@ -464,8 +467,8 @@ func TestUsageShutdownSSHDBudget(t *testing.T) {
 				guest.credit(usageHostToGuest, usageUnknown, 17)
 				guest.exit(time.Now())
 				select {
-				case <-done:
-					t.Fatal("sshd bypassed its pending store-work deadline")
+				case err := <-done:
+					t.Fatalf("sshd bypassed its pending store-work deadline: %v", err)
 				default:
 				}
 				time.Sleep(200 * time.Millisecond)

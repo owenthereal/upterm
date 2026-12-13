@@ -138,8 +138,8 @@ func TestUsageTransportStreamBytes(t *testing.T) {
 	p, reg := newTestMetrics(t)
 	leg := newUsageMetrics(p).beginLeg("ssh", "unresolved", time.Now())
 	raw, peer := net.Pipe()
-	defer raw.Close()
-	defer peer.Close()
+	defer func() { _ = raw.Close() }()
+	defer func() { _ = peer.Close() }()
 	// Run the same lazy PROXY layer as the public listener.
 	framed := proxyproto.NewConn(raw, proxyproto.WithPolicy(proxyproto.REQUIRE))
 	conn := leg.wrap(framed)
@@ -180,7 +180,7 @@ func (l *usageShutdownListener) Close() error { l.once.Do(func() { close(l.relea
 func TestUsageTransportAcceptShutdown(t *testing.T) {
 	p, reg := newTestMetrics(t)
 	a, b := net.Pipe()
-	defer b.Close()
+	defer func() { _ = b.Close() }()
 	ln := &usageShutdownListener{Listener: listenLoopback(t), entered: make(chan struct{}), release: make(chan struct{}), conn: a}
 	route := &SSHRouting{MetricsProvider: p}
 	done := make(chan error, 1)
@@ -271,7 +271,7 @@ func TestUsageTransportWebSocket(t *testing.T) {
 	header.Set("Authorization", "Basic aG9zdDo=")
 	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http"), header)
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	_, _, err = conn.ReadMessage()
 	require.Error(t, err)
 	awaitUsageEnds(t, reg, 4)
@@ -449,7 +449,7 @@ func TestUsageTransportAdmissionTimeout(t *testing.T) {
 			}
 			guest, _, err := dialDelegatedGuestAs(t, ts.addr, claimPrefix+"work", openSSHVersion, newProven(t).key)
 			require.NoError(t, err)
-			defer guest.Close()
+			defer func() { _ = guest.Close() }()
 			if screen == "waiting" {
 				stdout, _, err := runSession(t, guest, false, "")
 				requireExit(t, err, 1)
@@ -473,10 +473,10 @@ func TestUsageTransportUpstreamTimeout(t *testing.T) {
 	_, addr, reg, signer := stockTestProxy(t, 200*time.Millisecond, &stockTestDialer{addr: ln.Addr().String()})
 	client, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{User: "host", ClientVersion: upterm.HostSSHClientVersion, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: ssh.InsecureIgnoreHostKey()})
 	require.NoError(t, err)
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	select {
 	case c := <-accepted:
-		defer c.Close()
+		defer func() { _ = c.Close() }()
 	case <-time.After(time.Second):
 		t.Fatal("upstream not dialed")
 	}
@@ -548,7 +548,7 @@ func TestUsageTransportSourceRefusal(t *testing.T) {
 	_, addr, reg, _ := stockTestProxy(t, time.Second, &stockTestDialer{addr: "127.0.0.1:1"}, func(p *sshProxy) { p.deny = sourceDeny{prefixes: prefixes}; p.listener = listenerPublic })
 	c, err := net.Dial("tcp", addr)
 	require.NoError(t, err)
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	n, err := c.Read(make([]byte, 256))
 	require.Zero(t, n)
 	require.ErrorIs(t, err, io.EOF)
@@ -601,8 +601,11 @@ func TestUsageTransportGateTimerCause(t *testing.T) {
 				_, err = negotiateHome(t.Context(), u, freshModeRequest(f.route))
 				require.NoError(t, err)
 			}
-			ended := make(chan error, 1)
-			go func() { ended <- u.conn.Wait() }()
+			ended := make(chan struct{})
+			go func() {
+				_ = u.conn.Wait()
+				close(ended)
+			}()
 			select {
 			case <-ended:
 			case <-time.After(7 * time.Second):
@@ -654,6 +657,13 @@ func TestUsageTransportAuthorityAdmissionCause(t *testing.T) {
 				require.Error(t, err)
 			case <-time.After(3 * time.Second):
 				t.Fatal("the pending admission did not end")
+			}
+			// The transport deadline can wake the client before the authority's
+			// deadline timer runs. Join the context whose cause we assert below.
+			select {
+			case <-admissionCtx.Done():
+			case <-time.After(3 * time.Second):
+				t.Fatal("the authority admission context did not finish")
 			}
 			reason := "timeout"
 			if shutdown {
@@ -715,7 +725,7 @@ func TestUsageTransportForwardGateRefusal(t *testing.T) {
 			awaitHost(t, f.peers)
 			ch, requests, err := u.conn.OpenChannel("session", nil)
 			require.NoError(t, err)
-			defer ch.Close()
+			defer func() { _ = ch.Close() }()
 			go ssh.DiscardRequests(requests)
 			_, err = ch.Write([]byte("forwarded"))
 			require.NoError(t, err)

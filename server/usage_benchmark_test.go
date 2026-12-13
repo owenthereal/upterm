@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -240,10 +241,13 @@ func usageBenchmarkConnect(b *testing.B, guest *guestUsage) usageBenchmarkGuest 
 		_ = got.ch.Close()
 		_ = remote.Close()
 		cancel()
-		<-forwarded
+		forwardErr := <-forwarded
 		closeDown()
 		closeUp()
 		echo.Wait()
+		if !errors.Is(forwardErr, context.Canceled) {
+			b.Errorf("forwarder stopped with %v after cancellation", forwardErr)
+		}
 	}, handshake}
 }
 func usageBenchmarkExchange(stream io.ReadWriter, payload, received []byte) error {

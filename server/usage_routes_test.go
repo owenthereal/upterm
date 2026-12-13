@@ -37,8 +37,8 @@ func TestUsageRoutesOneHome(t *testing.T) {
 	_, err := io.ReadAll(ch)
 	require.NoError(t, err)
 	cancel()
-	forwardTestReceive(t, done)
-	forwardTestReceive(t, done)
+	_ = forwardTestReceive(t, done)
+	_ = forwardTestReceive(t, done)
 	payloadAtIngressAndHome := []uint64{ingress.totals().Bytes, home.totals().Bytes}
 	servingGuestStarts := int(registrationMetric(t, reg, "guests_total", map[string]string{"ingress": "unknown"}))
 	afterExitActive := home.totals().CurrentGuests
@@ -76,12 +76,12 @@ func usageRouteBinding(t *testing.T, p *sshProxy, options ...func(*usageTracker)
 				return
 			}
 			go func() {
-				defer raw.Close()
+				defer func() { _ = raw.Close() }()
 				host, err := original.Dial(nil)
 				if err != nil {
 					return
 				}
-				defer host.Close()
+				defer func() { _ = host.Close() }()
 				done := make(chan struct{})
 				go func() { _, _ = io.Copy(host, raw); _ = host.Close(); close(done) }()
 				_, _ = io.Copy(raw, host)

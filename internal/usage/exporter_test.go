@@ -385,7 +385,7 @@ func TestUsageExporterDeadline(t *testing.T) {
 		e := newExporter(exportSinkFunc(func(ctx context.Context, _ []Record) Result {
 			deadline, ok := ctx.Deadline()
 			require.True(t, ok)
-			timeLimit = deadline.Sub(time.Now())
+			timeLimit = time.Until(deadline)
 			<-ctx.Done()
 			elapsed = time.Since(started)
 			return Result{}

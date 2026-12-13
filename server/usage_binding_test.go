@@ -163,9 +163,10 @@ func TestUsageBindingTakeover(t *testing.T) {
 				require.Equal(t, reg.home.Ref(), next.home.Ref())
 				require.NotSame(t, reg.home, next.home)
 				nextLn := f.bind(next) // bind evicts the stale listener under its existing lock.
-				if stage == "before dial" {
+				switch stage {
+				case "before dial":
 					raw = f.dial(nextLn)
-				} else if stage == "before validation" {
+				case "before validation":
 					var err error
 					raw, err = pending.complete(raw, nil)
 					require.NoError(t, err)
@@ -388,8 +389,8 @@ func TestUsageBindingProviderAndHome(t *testing.T) {
 	}
 	t.Run("remote transport", func(t *testing.T) {
 		a, b := net.Pipe()
-		defer a.Close()
-		defer b.Close()
+		defer func() { _ = a.Close() }()
+		defer func() { _ = b.Close() }()
 		require.Nil(t, (&upstreamConn{raw: a}).takeUsage(nil, Ingress_INGRESS_SSH, time.Now()))
 	})
 }
@@ -558,7 +559,7 @@ func TestUsageBindingUpstreamAttempts(t *testing.T) {
 				if err != nil {
 					return
 				}
-				defer c.Close()
+				defer func() { _ = c.Close() }()
 				close(accepted)
 				cfg := &gossh.ServerConfig{NoClientAuth: true}
 				cfg.AddHostKey(signer)
@@ -566,7 +567,7 @@ func TestUsageBindingUpstreamAttempts(t *testing.T) {
 				if err != nil {
 					return
 				}
-				defer sc.Close()
+				defer func() { _ = sc.Close() }()
 				go gossh.DiscardRequests(requests)
 				go func() {
 					for ch := range chans {
@@ -895,7 +896,7 @@ func TestUsageBindingRetiredListenerWindow(t *testing.T) {
 			go func() { peer, _ := ln.Accept(); accepted <- peer }()
 			raw, err := f.tracker.dial(t.Context(), f.dialer, reg.ID())
 			require.NoError(t, err)
-			defer raw.Close()
+			defer func() { _ = raw.Close() }()
 			var peer net.Conn
 			select {
 			case peer = <-accepted:
@@ -903,7 +904,7 @@ func TestUsageBindingRetiredListenerWindow(t *testing.T) {
 				t.Fatal("old socket did not accept")
 			}
 			require.NotNil(t, peer)
-			defer peer.Close()
+			defer func() { _ = peer.Close() }()
 			guest := (&upstreamConn{raw: raw}).takeUsage(nil, Ingress_INGRESS_SSH, f.now)
 			require.NotNil(t, guest)
 			n, err := raw.Write([]byte("old socket"))
@@ -933,7 +934,7 @@ func TestUsageBindingServerShutdownCause(t *testing.T) {
 	require.NoError(t, err)
 	client, err := gossh.Dial("tcp", ts.sshAddr, &gossh.ClientConfig{User: "session", ClientVersion: upterm.HostSSHClientVersion, Auth: []gossh.AuthMethod{gossh.PublicKeys(signer)}, HostKeyCallback: gossh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
 	require.NoError(t, err)
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	proof := newProven(t)
 	ok, body := proof.register(t, client, string(client.SessionID()), 1)
 	require.True(t, ok, string(body))
@@ -1038,7 +1039,7 @@ func TestUsageBindingReservedBeforeReplacement(t *testing.T) {
 			}
 			require.NoError(t, outcome.err)
 			require.NotNil(t, outcome.conn)
-			defer outcome.conn.Close()
+			defer func() { _ = outcome.conn.Close() }()
 			var peer net.Conn
 			select {
 			case peer = <-accepted:
@@ -1046,7 +1047,7 @@ func TestUsageBindingReservedBeforeReplacement(t *testing.T) {
 				t.Fatal("successor did not accept the reserved dial")
 			}
 			require.NotNil(t, peer)
-			defer peer.Close()
+			defer func() { _ = peer.Close() }()
 			require.False(t, usageIncomplete(original))
 			require.False(t, usageIncomplete(successor))
 			require.Zero(t, registrationMetric(t, f.metrics, "unresolved_guests_total", nil), "dial completion alone is not a forwarded guest")

@@ -54,7 +54,8 @@ func New(endpoint, publicKey string, client *http.Client) (*Sink, error) {
 		return nil, errors.New("invalid usage public key")
 	}
 	for _, c := range []byte(publicKey) {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+		alphanumeric := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+		if !alphanumeric {
 			return nil, errors.New("invalid usage public key")
 		}
 	}
@@ -117,7 +118,7 @@ func (s *Sink) Send(ctx context.Context, batch []usage.Record) usage.Result {
 	if err != nil {
 		return failed(ctx, err, "transport_error")
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode == http.StatusTooManyRequests || response.StatusCode == http.StatusServiceUnavailable {
 		return usage.Result{Outcome: "throttled", RetryAfter: retryAfter(response.Header.Get("Retry-After"), time.Now())}
 	}
@@ -185,7 +186,7 @@ func readResponse(response *http.Response) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		defer z.Close()
+		defer func() { _ = z.Close() }()
 		reader = z
 	default:
 		return nil, errRecord

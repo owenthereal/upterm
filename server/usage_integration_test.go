@@ -328,7 +328,7 @@ func usageIntegrationChannels(t *testing.T) {
 		_ = remote.Close()
 	}
 	cancel()
-	forwardTestReceive(t, done)
+	_ = forwardTestReceive(t, done)
 	r.retire("host_disconnect", time.Now())
 	records := usageIntegrationFlush(t, tracker, reporting, sink)
 	require.Len(t, records, 1)
@@ -359,7 +359,7 @@ func usageIntegrationSFTP(t *testing.T) {
 	_, r := reportingAdopt(t, tracker, time.Now())
 	client, host, cancel, done := usageForwardPair(t, registrationGuest(t, r, time.Now()))
 	guest := ssh.NewClient(client.conn, client.channels, client.requests)
-	defer guest.Close()
+	defer func() { _ = guest.Close() }()
 	wire := &usageIntegrationWire{}
 	served := make(chan error, 1)
 	go func() {
@@ -369,7 +369,7 @@ func usageIntegrationSFTP(t *testing.T) {
 			served <- err
 			return
 		}
-		defer ch.Close()
+		defer func() { _ = ch.Close() }()
 		req := <-reqs
 		if req.Type != "subsystem" || !bytes.Equal(req.Payload, ssh.Marshal(struct{ Name string }{"sftp"})) {
 			served <- io.ErrUnexpectedEOF
@@ -410,7 +410,7 @@ func usageIntegrationSFTP(t *testing.T) {
 	require.NoError(t, forwardTestReceive(t, served))
 	_ = guest.Close()
 	cancel()
-	forwardTestReceive(t, done)
+	_ = forwardTestReceive(t, done)
 	r.retire("host_disconnect", time.Now())
 	records := usageIntegrationFlush(t, tracker, reporting, sink)
 	require.Len(t, records, 1)
@@ -441,11 +441,11 @@ func usageIntegrationOverlap(t *testing.T) {
 	usageDeliver(t, ch, remote, 23)
 	require.Empty(t, sink.snapshot(), "retirement cannot finalize a live guest")
 	cancel()
-	forwardTestReceive(t, done)
+	_ = forwardTestReceive(t, done)
 	next.retire("forward_cancel", time.Now())
 	usageDeliver(t, ch2, remote2, 37)
 	cancelSecond()
-	forwardTestReceive(t, doneSecond)
+	_ = forwardTestReceive(t, doneSecond)
 	records := usageIntegrationFlush(t, tracker, reporting, sink)
 	require.Len(t, records, 2)
 	require.Equal(t, uint64(42), records[0].Bytes)

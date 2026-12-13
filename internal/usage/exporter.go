@@ -279,16 +279,18 @@ func (e *Exporter) account(status string, n int, r Result, err error) {
 	}
 	e.observe(status, "acknowledged", r.Accepted)
 	rejected := "rejected"
-	if r.Outcome == "throttled" {
+	switch r.Outcome {
+	case "throttled":
 		rejected = "rejected_throttled"
-	} else if r.Outcome == "oversize" {
+	case "oversize":
 		rejected = "oversize"
 	}
 	e.observe(status, rejected, r.Rejected)
 	outcome := exportOutcome(r.Outcome)
-	if err == context.DeadlineExceeded {
+	switch err {
+	case context.DeadlineExceeded:
 		outcome = "timeout"
-	} else if err == context.Canceled {
+	case context.Canceled:
 		outcome = "cancelled"
 	}
 	// Only explicitly rejected records can be a local encoding loss.
