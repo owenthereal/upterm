@@ -27,6 +27,10 @@ type usageMetrics struct {
 	lateBytes            metrics.Counter
 	unresolvedGuests     metrics.Counter
 	unresolvedBytes      metrics.Counter
+	summaryDue           metrics.Counter
+	checkpointSkipped    metrics.Counter
+	incomplete           metrics.Counter
+	configuration        metrics.Gauge
 }
 
 func newUsageMetrics(p provider.Provider) *usageMetrics {
@@ -52,5 +56,9 @@ func newUsageMetrics(p provider.Provider) *usageMetrics {
 		lateBytes:            newLabeledCounter(p, "usage_late_bytes_total"),
 		payloadBytes:         newLabeledCounter(p, "usage_payload_bytes_total", "direction", "category", "ingress"),
 		channels:             newLabeledCounter(p, "usage_channels_total", "type"),
+		summaryDue:           newLabeledCounter(p, "usage_summary_due_total", "status"),
+		checkpointSkipped:    newLabeledCounter(p, "usage_checkpoint_skipped_total"),
+		incomplete:           newLabeledCounter(p, "usage_incomplete_total"),
+		configuration:        newLabeledGauge(p, "usage_configuration", "state"),
 	}
 }

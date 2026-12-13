@@ -507,13 +507,17 @@ func (m *delegatedHosts) Drain(ctx context.Context) error {
 		m.epoch++
 	}
 	closers := make([]func(), 0, len(m.work))
+	observations := make([]registrationObservation, 0, len(m.work))
 	for w := range m.work {
 		if w.fence != nil {
-			w.fence("other")
+			observations = append(observations, w.fence("other"))
 		}
 		closers = append(closers, w.close)
 	}
 	m.mu.Unlock()
+	for _, observation := range observations {
+		observation.emit()
+	}
 	for _, close := range closers {
 		close()
 	}
@@ -545,7 +549,7 @@ type delegatedObligation struct {
 	epoch uint64
 	guest bool
 	close func()
-	fence func(string)
+	fence func(string) registrationObservation
 }
 
 // begin takes an obligation for a new registration, unless a fence or the

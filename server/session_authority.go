@@ -91,17 +91,24 @@ func (h *localHome) Done() <-chan struct{} { return h.done }
 
 // retire ends the home. Only the first call does anything.
 func (h *localHome) retire(causes ...string) {
+	h.retireUsage(causes...).emit()
+}
+
+// retireUsage keeps the ownership fence at its original linearization point.
+// Callers holding an outer authority/session lock emit after releasing it.
+func (h *localHome) retireUsage(causes ...string) registrationObservation {
 	h.usageMu.Lock()
 	defer h.usageMu.Unlock()
 	if !h.held.Swap(false) {
-		return
+		return registrationObservation{}
 	}
 	cause := "other"
 	if len(causes) > 0 {
 		cause = causes[0]
 	}
-	h.usage.retire(cause, time.Now())
+	observation := h.usage.retireUsage(cause, time.Now())
 	close(h.done)
+	return observation
 }
 
 // localAuthorityRegistry finds the homes of the registrations this node has

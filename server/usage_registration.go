@@ -28,9 +28,11 @@ type registrationUsage struct {
 	metrics                               *usageMetrics
 	clock                                 func() time.Time
 	onEnded                               func()
+	reporting                             *registrationReporting
 	mu                                    sync.Mutex
 	summarize                             bool
 	adopted, retiredAt                    time.Time
+	finishedAt                            time.Time
 	refs                                  uint64
 	retired, finished, frozen, incomplete bool
 	endReason                             string
@@ -143,7 +145,7 @@ func (p *usagePin) release() {
 	}
 	p.consumed = true
 	r.refs--
-	transition := r.finishLocked()
+	transition := r.finishLocked(r.clock())
 	r.mu.Unlock()
 	r.emitTransition(transition)
 }
@@ -215,7 +217,7 @@ func (g *guestUsage) exit(now time.Time) {
 		}
 	}
 	r.refs--
-	transition := r.finishLocked()
+	transition := r.finishLocked(now)
 	r.mu.Unlock()
 	if !g.lateOnly {
 		r.metrics.activeGuests.With("ingress", g.ingress).Add(-1)
@@ -225,35 +227,66 @@ func (g *guestUsage) exit(now time.Time) {
 }
 
 func (r *registrationUsage) retire(reason string, now time.Time) {
+	r.retireUsage(reason, now).emit()
+}
+
+// registrationObservation carries a transition past authority/session locks.
+// Ownership fences remain immediate; only their accounting emission moves.
+type registrationObservation struct {
+	registration *registrationUsage
+	transition   registrationTransition
+	cutoff       bool
+}
+
+func (o registrationObservation) emit() {
+	if o.registration != nil {
+		o.registration.emitTransition(o.transition)
+		if o.cutoff && !o.transition.ended {
+			// Another caller captured the terminal transition but may not
+			// have reached its offer yet. Cutoff must join it before returning.
+			o.registration.finishReporting()
+			if o.registration.onEnded != nil {
+				o.registration.onEnded()
+			}
+		}
+	}
+}
+
+func (r *registrationUsage) retireUsage(reason string, now time.Time) registrationObservation {
 	if r == nil {
-		return
+		return registrationObservation{}
 	}
 	r.mu.Lock()
 	transition := r.retireLocked(reason, now)
 	r.mu.Unlock()
-	r.emitTransition(transition)
+	return registrationObservation{registration: r, transition: transition}
 }
 
 // freeze is the accounting cutoff, not a request to stop or join live work.
 // Outstanding references and open guests remain visible in the final totals.
 func (r *registrationUsage) freeze(now time.Time) {
+	r.freezeUsage(now).emit()
+}
+
+func (r *registrationUsage) freezeUsage(now time.Time) registrationObservation {
 	if r == nil {
-		return
+		return registrationObservation{}
 	}
 	r.mu.Lock()
 	if r.finished {
 		r.mu.Unlock()
-		return
+		return registrationObservation{registration: r, cutoff: true}
 	}
 	r.frozen, r.incomplete = true, true
 	transition := r.retireLocked("shutdown", now)
 	if !r.finished {
 		r.finished = true
+		r.finishedAt = now
 		transition.ended = true
 		transition.drainingDelta--
 	}
 	r.mu.Unlock()
-	r.emitTransition(transition)
+	return registrationObservation{registration: r, transition: transition, cutoff: true}
 }
 
 func (r *registrationUsage) totals() usage.Totals {
@@ -284,6 +317,7 @@ func (r *registrationUsage) retireLocked(reason string, now time.Time) registrat
 	transition := registrationTransition{retired: true, activeDuration: r.total.ActiveDuration}
 	if r.refs == 0 {
 		r.finished = true
+		r.finishedAt = now
 		transition.ended = true
 	} else {
 		transition.drainingDelta = 1
@@ -291,11 +325,12 @@ func (r *registrationUsage) retireLocked(reason string, now time.Time) registrat
 	return transition
 }
 
-func (r *registrationUsage) finishLocked() registrationTransition {
+func (r *registrationUsage) finishLocked(now time.Time) registrationTransition {
 	if !r.retired || r.finished || r.refs != 0 {
 		return registrationTransition{}
 	}
 	r.finished = true
+	r.finishedAt = now
 	return registrationTransition{ended: true, drainingDelta: -1}
 }
 
@@ -309,6 +344,7 @@ func (r *registrationUsage) emitTransition(transition registrationTransition) {
 		r.metrics.currentRegistrations.With("state", "draining").Add(transition.drainingDelta)
 	}
 	if transition.ended {
+		r.finishReporting()
 		if r.onEnded != nil {
 			r.onEnded()
 		}

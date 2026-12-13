@@ -5,6 +5,8 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"github.com/owenthereal/upterm/internal/usage"
 )
 
 // usageTracker retains adopted homes only through accounting drain. Listener
@@ -17,6 +19,14 @@ type usageTracker struct {
 	registrations map[*localHome]*registrationUsage
 	bindings      map[string]*usageBinding
 	stopped       bool
+	sealed        bool
+	adopted       bool
+	identity      *usage.Identity
+	output        usage.Output
+	wake          chan struct{}
+	schedulerStop chan struct{}
+	schedulerDone chan struct{}
+	sealDone      chan struct{}
 }
 
 type usageBinding struct {
@@ -26,6 +36,10 @@ type usageBinding struct {
 }
 
 func newUsageTracker(m *usageMetrics, provider SessionDialListener) *usageTracker {
+	if m == nil {
+		m = newUsageMetrics(nil)
+	}
+	m.configuration.With("state", "disabled").Set(1)
 	return &usageTracker{metrics: m, provider: provider, registrations: make(map[*localHome]*registrationUsage), bindings: make(map[string]*usageBinding)}
 }
 
@@ -40,13 +54,19 @@ func (t *usageTracker) adopt(h *localHome, now time.Time) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.stopped {
+	if t.stopped || t.sealed {
 		return
 	}
 	r := newRegistrationUsage(t.metrics, now)
+	t.adopted = true
+	if t.identity != nil && t.output != nil {
+		r.summarize = true
+		r.reporting = &registrationReporting{base: t.identity.NewRecord(string(h.ref.Authority), h.ref.AccountID, h.ref.SessionID, h.ref.Generation), output: t.output, nextDue: now.Add(usageCheckpointInterval)}
+	}
 	r.onEnded = func() { t.mu.Lock(); delete(t.registrations, h); t.mu.Unlock() }
 	h.usage = r
 	t.registrations[h] = r
+	t.wakeScheduler()
 }
 
 func (t *usageTracker) stop() {
