@@ -6,7 +6,7 @@ import (
 )
 
 // usageMetrics is constructed once per server run and shared by its listeners.
-// Labels are bounded connection properties; durations have only the leg label.
+// Labels are bounded properties; durations have at most one label dimension.
 type usageMetrics struct {
 	connections       metrics.Counter
 	activeConnections metrics.Gauge
@@ -14,6 +14,15 @@ type usageMetrics struct {
 	transportBytes    metrics.Counter
 	authSeconds       metrics.Histogram
 	connectionSeconds metrics.Histogram
+
+	registrations        metrics.Counter
+	currentRegistrations metrics.Gauge
+	guests               metrics.Counter
+	activeGuests         metrics.Gauge
+	guestSeconds         metrics.Histogram
+	registrationSeconds  metrics.Histogram
+	firstGuestSeconds    metrics.Histogram
+	lateBytes            metrics.Counter
 }
 
 func newUsageMetrics(p provider.Provider) *usageMetrics {
@@ -21,11 +30,19 @@ func newUsageMetrics(p provider.Provider) *usageMetrics {
 		p = provider.NewDiscardProvider()
 	}
 	return &usageMetrics{
-		connections:       newLabeledCounter(p, "usage_connections_total", "leg", "boundary"),
-		activeConnections: newLabeledGauge(p, "usage_connections_active", "leg", "boundary"),
-		connectionEnds:    newLabeledCounter(p, "usage_connection_ends_total", "leg", "boundary", "stage", "reason"),
-		transportBytes:    newLabeledCounter(p, "usage_transport_bytes_total", "leg", "boundary", "direction"),
-		authSeconds:       newBucketHistogram(p, "usage_auth_seconds", []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30}, "leg"),
-		connectionSeconds: newBucketHistogram(p, "usage_connection_seconds", []float64{1, 5, 15, 60, 300, 900, 3600, 14400, 86400}, "leg"),
+		connections:          newLabeledCounter(p, "usage_connections_total", "leg", "boundary"),
+		activeConnections:    newLabeledGauge(p, "usage_connections_active", "leg", "boundary"),
+		connectionEnds:       newLabeledCounter(p, "usage_connection_ends_total", "leg", "boundary", "stage", "reason"),
+		transportBytes:       newLabeledCounter(p, "usage_transport_bytes_total", "leg", "boundary", "direction"),
+		authSeconds:          newBucketHistogram(p, "usage_auth_seconds", []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30}, "leg"),
+		connectionSeconds:    newBucketHistogram(p, "usage_connection_seconds", []float64{1, 5, 15, 60, 300, 900, 3600, 14400, 86400}, "leg"),
+		registrations:        newLabeledCounter(p, "usage_registrations_total", "event"),
+		currentRegistrations: newLabeledGauge(p, "usage_registrations", "state"),
+		guests:               newLabeledCounter(p, "usage_guests_total", "ingress"),
+		activeGuests:         newLabeledGauge(p, "usage_guests_active", "ingress"),
+		guestSeconds:         newBucketHistogram(p, "usage_guest_seconds", []float64{1, 5, 15, 60, 300, 900, 3600, 14400, 86400}, "ingress"),
+		registrationSeconds:  newBucketHistogram(p, "usage_registration_seconds", []float64{1, 5, 15, 60, 300, 900, 3600, 14400, 86400}),
+		firstGuestSeconds:    newBucketHistogram(p, "usage_first_guest_seconds", []float64{1, 5, 15, 60, 300, 900, 3600, 14400, 86400}),
+		lateBytes:            newLabeledCounter(p, "usage_late_bytes_total"),
 	}
 }
