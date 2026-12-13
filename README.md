@@ -814,6 +814,9 @@ including stderr. Shared SSH listeners cannot reliably distinguish native SSH
 from bridged WebSocket guests, so that ingress remains unknown. WebSocket
 stream metrics can overlap the SSH bridge's stream metrics. Early bytes sent
 before a successful shell, exec or SFTP reply is observed remain unclassified.
+With only a WebSocket listener, the relay can measure transport bytes. Guest
+SSH channels bypass the relay's payload accounting, so its registration
+summaries carry the `incomplete` flag even when the guest count is zero.
 
 Records omit IPs, raw session/account identities, keys, commands, filenames,
 destinations and payload. The records use pseudonyms, but timing can correlate

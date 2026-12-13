@@ -741,6 +741,11 @@ type listenersTestServer struct {
 // defaults it.
 func serveListeners(t *testing.T, ls Listeners, options ...func(*Server)) *listenersTestServer {
 	t.Helper()
+	return serveListenersContext(t, context.Background(), ls, options...)
+}
+
+func serveListenersContext(t *testing.T, ctx context.Context, ls Listeners, options ...func(*Server)) *listenersTestServer {
+	t.Helper()
 
 	signer, err := ssh.ParsePrivateKey([]byte(TestPrivateKeyContent))
 	require.NoError(t, err)
@@ -782,7 +787,7 @@ func serveListeners(t *testing.T, ls Listeners, options ...func(*Server)) *liste
 		requireFixtureDone(t, done)
 	})
 	go func() {
-		served <- s.ServeListeners(context.Background(), ls)
+		served <- s.ServeListeners(ctx, ls)
 		close(done)
 	}()
 	return &listenersTestServer{Server: s, network: network, logs: logs, served: served}

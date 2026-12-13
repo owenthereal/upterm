@@ -2,11 +2,13 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -15,8 +17,10 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/owenthereal/upterm/internal/usage"
 	"github.com/owenthereal/upterm/routing"
 	"github.com/owenthereal/upterm/upterm"
+	"github.com/owenthereal/upterm/ws"
 	"github.com/pires/go-proxyproto"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
@@ -333,6 +337,75 @@ func TestUsageTransportWebSocketOnly(t *testing.T) {
 	awaitUsageEnds(t, reg, 1)
 	require.Equal(t, float64(1), usageValue(t, reg, "connections_total", map[string]string{"leg": "websocket"}))
 	require.Zero(t, usageValue(t, reg, "connections_total", map[string]string{"leg": "ssh"}))
+}
+
+func TestUsageWebSocketOnlyRegistrationCompleteness(t *testing.T) {
+	p, reg := newTestMetrics(t)
+	reporting, sink := shutdownUsageReporting(t)
+	ln := listenLoopback(t)
+	ts := serveListenersContext(t, usage.WithReporting(t.Context(), reporting), Listeners{WS: ln}, func(s *Server) { s.MetricsProvider = p })
+	requireSSHDServing(t, ts.network)
+	addr := ln.Addr().String()
+	signer, err := ssh.ParsePrivateKey([]byte(TestPrivateKeyContent))
+	require.NoError(t, err)
+	endpoint := &url.URL{Scheme: "ws", Host: addr, User: url.User("session")}
+	// The raw bridge reaches sshd directly, which authenticates the relay's host certificate.
+	const keyID = "ws-only-host"
+	cfg := (&testSSHD{addr: addr, signer: signer}).proxyConfig(t, keyID)
+	cfg.HostKeyCallback = ssh.FixedHostKey(signer.PublicKey())
+	client, err := ws.NewSSHClient(endpoint, cfg, false, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	incoming := client.HandleChannelOpen(forwardedStreamlocalChannelType)
+	host := newProven(t)
+	ok, body := host.register(t, client, keyID, 1)
+	require.True(t, ok, string(body))
+	ok, msg := forwardRequest(t, client, streamlocalForwardChannelType, host.id())
+	require.True(t, ok, msg)
+
+	endpoint.User = url.UserPassword(host.id(), base64.StdEncoding.EncodeToString([]byte(addr)))
+	guest, err := ws.NewWSConnContext(t.Context(), endpoint, true, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = guest.Close() })
+	var offer ssh.NewChannel
+	select {
+	case offer = <-incoming:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the raw WebSocket guest never reached the registered host")
+	}
+	ch, requests, err := offer.Accept()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ch.Close() })
+	go ssh.DiscardRequests(requests)
+	payload := []byte("guest bytes visible only to the host")
+	before := usageValue(t, reg, "transport_bytes_total", map[string]string{"leg": "websocket"})
+	echoed := make(chan error, 1)
+	go func() {
+		_, err := io.CopyN(ch, ch, int64(len(payload)))
+		echoed <- err
+	}()
+	require.NoError(t, guest.SetDeadline(time.Now().Add(5*time.Second)))
+	_, err = guest.Write(payload)
+	require.NoError(t, err)
+	got := make([]byte, len(payload))
+	_, err = io.ReadFull(guest, got)
+	require.NoError(t, err)
+	require.Equal(t, payload, got)
+	require.NoError(t, <-echoed)
+	_ = guest.Close()
+	_ = ch.Close()
+	require.NoError(t, client.Close())
+	awaitUsageEnds(t, reg, 2)
+	require.Greater(t, usageValue(t, reg, "transport_bytes_total", map[string]string{"leg": "websocket"}), before)
+	require.Eventually(t, func() bool { return len(sink.snapshot()) == 1 }, 10*time.Second, 10*time.Millisecond)
+	records := sink.snapshot()
+	fields := shutdownWireFields(t, records)
+	require.Equal(t, "final", fields["status"])
+	require.NotEmpty(t, fields["retired_at"])
+	require.Equal(t, "incomplete", fields["completeness"])
+	require.Zero(t, records[0].GuestCount)
+	require.Zero(t, records[0].Bytes)
+	require.Zero(t, records[0].PayloadBytes)
 }
 
 func TestUsageTransportGate(t *testing.T) {

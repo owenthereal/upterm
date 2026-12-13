@@ -752,6 +752,9 @@ func (s *Server) ServeListeners(ctx context.Context, ls Listeners) error {
 
 	usage := newUsageMetrics(s.MetricsProvider)
 	tracker := newUsageTracker(usage, nil)
+	// WebSocket-only guests bypass the SSH proxy, so their channels and
+	// payload cannot be observed at this relay.
+	tracker.guestPlaneUnobserved = ls.WS != nil && ls.SSH == nil
 	reporting := usagereport.FromContext(ctx)
 	runUsage := &serverUsage{tracker: tracker, reporting: reporting}
 	if reporting != nil {

@@ -14,6 +14,8 @@ import (
 // bindings have their own identities and lifetime; holding one never holds a
 // listener open. No tracker operation takes a session or listener lock.
 type usageTracker struct {
+	guestPlaneUnobserved bool
+
 	metrics       *usageMetrics
 	provider      SessionDialListener
 	mu            sync.Mutex
@@ -60,6 +62,7 @@ func (t *usageTracker) adopt(h *localHome, now time.Time) {
 		return
 	}
 	r := newRegistrationUsage(t.metrics, now)
+	r.incomplete = t.guestPlaneUnobserved
 	r.cutoff = &t.cutoff
 	r.stoppedAt = &t.stoppedAt
 	t.adopted = true
