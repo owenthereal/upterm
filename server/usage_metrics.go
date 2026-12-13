@@ -31,6 +31,9 @@ type usageMetrics struct {
 	checkpointSkipped    metrics.Counter
 	incomplete           metrics.Counter
 	configuration        metrics.Gauge
+	exportRecords        metrics.Counter
+	exportQueueRecords   metrics.Gauge
+	exportQueueBytes     metrics.Gauge
 }
 
 func newUsageMetrics(p provider.Provider) *usageMetrics {
@@ -60,5 +63,28 @@ func newUsageMetrics(p provider.Provider) *usageMetrics {
 		checkpointSkipped:    newLabeledCounter(p, "usage_checkpoint_skipped_total"),
 		incomplete:           newLabeledCounter(p, "usage_incomplete_total"),
 		configuration:        newLabeledGauge(p, "usage_configuration", "state"),
+		exportRecords:        newLabeledCounter(p, "usage_export_records_total", "status", "outcome"),
+		exportQueueRecords:   newLabeledGauge(p, "usage_export_queue_records"),
+		exportQueueBytes:     newLabeledGauge(p, "usage_export_queue_bytes"),
 	}
+}
+
+func (m *usageMetrics) Records(status, outcome string, n int) {
+	if n <= 0 {
+		return
+	}
+	if status != "checkpoint" && status != "final" {
+		status = "invalid"
+	}
+	switch outcome {
+	case "enqueued", "sealed", "oversize", "invalid", "full", "evicted", "abandoned", "acknowledged", "rejected", "rejected_throttled", "timeout", "cancelled", "throttled", "transport_error", "invalid_response":
+	default:
+		outcome = "unknown"
+	}
+	m.exportRecords.With("status", status, "outcome", outcome).Add(float64(n))
+}
+
+func (m *usageMetrics) Depth(records, bytes int) {
+	m.exportQueueRecords.Set(float64(records))
+	m.exportQueueBytes.Set(float64(bytes))
 }
