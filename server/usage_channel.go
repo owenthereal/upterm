@@ -75,7 +75,9 @@ func (c *channelUsage) acceptedRequest(req *ssh.Request, awaited, ok bool) {
 	c.category.Store(uint32(kind))
 	if !r.total.HasFirstUse {
 		r.total.HasFirstUse = true
-		r.total.FirstUseDelay = r.clock().Sub(r.adopted)
+		observed := r.clock()
+		r.observeLocked(observed)
+		r.total.FirstUseDelay = observed.Sub(r.adopted)
 	}
 }
 

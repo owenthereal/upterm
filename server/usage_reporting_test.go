@@ -606,3 +606,75 @@ func TestUsageReportingUntrackDuringOffer(t *testing.T) {
 	require.Equal(t, []uint64{1, 2}, sequences)
 	require.Equal(t, "forward_cancel", records[1].EndReason)
 }
+
+func TestUsageReportingAdoptionDuringStop(t *testing.T) {
+	f := newUsageBindingFixture(t, "mem")
+	output := &usageCapture{}
+	identity, err := usage.NewIdentity("test-study", "iad", bytes.Repeat([]byte{1}, 32))
+	require.NoError(t, err)
+	require.True(t, f.tracker.configureReporting(identity, output))
+	t.Cleanup(func() { f.tracker.seal(time.Now()) })
+
+	f.tracker.stop()
+	reg, measured := f.adopt()
+	require.True(t, reg.home.Held())
+	require.NotNil(t, measured, "a successful adoption before cutoff still counts")
+	reg.home.retire("host_disconnect")
+	for _, event := range []string{"adopted", "ended"} {
+		require.Equal(t, float64(1), registrationMetric(t, f.metrics, "registrations_total", map[string]string{"event": event}))
+	}
+	records := output.snapshot()
+	require.Len(t, records, 1)
+	require.Equal(t, "final", records[0].Status)
+	require.Equal(t, "shutdown", records[0].EndReason)
+	require.Equal(t, "complete_so_far", records[0].Completeness)
+	require.Zero(t, records[0].GuestCount)
+}
+
+func TestUsageReportingObservationOrder(t *testing.T) {
+	t.Run("checkpoint selected before a retirement", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			// Keep the scheduler manual so the selected tick can wait for retirement.
+			adopted := time.Now()
+			output := &usageCapture{}
+			r := newRegistrationUsage(nil, adopted)
+			r.reporting = &registrationReporting{output: output, nextDue: adopted.Add(usageCheckpointInterval)}
+			g := registrationGuest(t, r, adopted)
+			g.credit(usageHostToGuest, usageUnknown, 10000000)
+			time.Sleep(usageCheckpointInterval)
+			tick := time.Now()
+			time.Sleep(time.Second)
+			r.retire("forward_cancel", time.Now())
+			r.checkpoint(tick)
+			records := output.snapshot()
+			require.Len(t, records, 1)
+			require.Equal(t, time.Now().UTC(), records[0].RetiredAt)
+			require.Equal(t, time.Now().UTC(), records[0].ObservedAt)
+			require.Equal(t, uint64(10000000), records[0].Bytes)
+			g.exit(time.Now())
+		})
+	})
+	t.Run("delayed exit releases last reference", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			tracker, output, _, adopted := reportingFixture(t, true)
+			_, r := reportingAdopt(t, tracker, adopted)
+			first := registrationGuest(t, r, adopted)
+			second := registrationGuest(t, r, adopted)
+			time.Sleep(time.Second)
+			r.retire("forward_cancel", time.Now())
+			time.Sleep(time.Second)
+			delayed := time.Now()
+			time.Sleep(time.Second)
+			second.credit(usageHostToGuest, usageUnknown, 17)
+			second.exit(time.Now())
+			first.exit(delayed)
+			records := output.snapshot()
+			require.Len(t, records, 1)
+			final := records[0]
+			require.Equal(t, "complete_so_far", final.Completeness)
+			require.Equal(t, uint64(17), final.Bytes)
+			require.Equal(t, time.Now().UTC(), final.ObservedAt)
+			require.Equal(t, 3*time.Second, final.LastGuestExitDelay)
+		})
+	})
+}

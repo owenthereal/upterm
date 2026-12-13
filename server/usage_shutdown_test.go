@@ -2,19 +2,26 @@ package server
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/owenthereal/upterm/internal/usage"
+	"github.com/owenthereal/upterm/internal/usage/sentryotlp"
 	"github.com/owenthereal/upterm/routing"
 	"github.com/stretchr/testify/require"
+	collector "go.opentelemetry.io/proto/slim/otlp/collector/logs/v1"
 	"golang.org/x/crypto/ssh"
+	"google.golang.org/protobuf/proto"
 )
 
 type shutdownUsageSink struct {
@@ -504,8 +511,8 @@ func TestUsageShutdownCutoffBeforeRetirement(t *testing.T) {
 		final := records[0]
 		require.Equal(t, "incomplete", final.Completeness)
 		require.Equal(t, "shutdown", final.EndReason)
-		require.Equal(t, adopted.Add(8*time.Second).UTC(), final.RetiredAt)
-		require.Equal(t, final.RetiredAt, final.ObservedAt)
+		require.True(t, final.RetiredAt.IsZero(), "accounting cutoff does not observe real retirement")
+		require.Equal(t, adopted.Add(8*time.Second).UTC(), final.ObservedAt)
 		require.Equal(t, 8*time.Second, final.ActiveDuration)
 		require.Equal(t, uint64(1), final.CurrentGuests)
 		time.Sleep(time.Second)
@@ -552,4 +559,110 @@ func TestUsageShutdownFirstStopSetsDeliveryDeadline(t *testing.T) {
 		run.seal()
 		require.Equal(t, 13*time.Second, time.Since(started))
 	})
+}
+
+// Send the actual frozen registration through the HTTPS sink. Consumers must
+// be able to distinguish a known retirement from the last observation of a held home.
+func TestUsageShutdownRetirementWire(t *testing.T) {
+	for _, known := range []bool{false, true} {
+		t.Run(map[bool]string{false: "still held", true: "previously retired"}[known], func(t *testing.T) {
+			var records []usage.Record
+			var retired, cutoff time.Time
+			synctest.Test(t, func(t *testing.T) {
+				tracker, output, _, adopted := reportingFixture(t, true)
+				home, r := reportingAdopt(t, tracker, adopted)
+				g := registrationGuest(t, r, adopted)
+				time.Sleep(time.Second)
+				if known {
+					retired = time.Now()
+					home.retire("forward_cancel")
+				}
+				time.Sleep(time.Second)
+				tracker.stop()
+				cutoff = time.Now()
+				tracker.seal(cutoff)
+				require.Equal(t, !known, home.Held())
+				records = output.snapshot()
+				require.Len(t, records, 1)
+				home.retire()
+				g.exit(time.Now())
+			})
+
+			body := make(chan []byte, 1)
+			receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				compressed, err := io.ReadAll(req.Body)
+				if err != nil {
+					http.Error(w, "read failed", http.StatusBadRequest)
+					return
+				}
+				body <- compressed
+				w.Header().Set("Content-Type", "application/x-protobuf")
+			}))
+			defer receiver.Close()
+			sink, err := sentryotlp.New(receiver.URL, "syntheticPublicKey", receiver.Client())
+			require.NoError(t, err)
+			require.Equal(t, 1, sink.Send(t.Context(), records).Accepted)
+			reader, err := gzip.NewReader(bytes.NewReader(<-body))
+			require.NoError(t, err)
+			wire, err := io.ReadAll(reader)
+			require.NoError(t, err)
+			require.NoError(t, reader.Close())
+			var batch collector.ExportLogsServiceRequest
+			require.NoError(t, proto.Unmarshal(wire, &batch))
+			require.Len(t, batch.ResourceLogs, 1)
+			require.Len(t, batch.ResourceLogs[0].ScopeLogs, 1)
+			logs := batch.ResourceLogs[0].ScopeLogs[0].LogRecords
+			require.Len(t, logs, 1)
+			fields := make(map[string]string)
+			for _, attr := range logs[0].Attributes {
+				fields[attr.Key] = attr.Value.GetStringValue()
+			}
+			require.Equal(t, cutoff.UTC().Format(time.RFC3339Nano), fields["observed_at"])
+			require.Equal(t, "incomplete", fields["completeness"])
+			if known {
+				require.Equal(t, retired.UTC().Format(time.RFC3339Nano), fields["retired_at"])
+				require.Equal(t, "forward_cancel", fields["end_reason"])
+			} else {
+				require.NotContains(t, fields, "retired_at")
+				require.Equal(t, "shutdown", fields["end_reason"])
+			}
+		})
+	}
+}
+
+func TestUsageShutdownRetirementObservedBeforeCutoff(t *testing.T) {
+	for _, pinned := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no references", true: "draining"}[pinned], func(t *testing.T) {
+			tracker, output, metrics, adopted := reportingFixture(t, true)
+			_, r := reportingAdopt(t, tracker, adopted)
+			var pin *usagePin
+			if pinned {
+				pin = r.reserve()
+				require.NotNil(t, pin)
+			}
+			// The home already observed retirement. Its accounting callback gets
+			// the registration lock after seal publishes the cutoff, before the sweep.
+			retired := adopted.Add(time.Second)
+			tracker.stopAt(adopted.Add(2 * time.Second))
+			cutoff := adopted.Add(3 * time.Second)
+			tracker.cutoff.Store(&cutoff)
+			r.retire("forward_cancel", retired)
+			tracker.seal(cutoff)
+			pin.release()
+			records := output.snapshot()
+			require.Len(t, records, 1)
+			final := records[0]
+			require.Equal(t, retired.UTC(), final.RetiredAt)
+			require.Equal(t, cutoff.UTC(), final.ObservedAt)
+			require.Equal(t, time.Second, final.ActiveDuration)
+			require.Equal(t, "forward_cancel", final.EndReason)
+			require.Equal(t, "incomplete", final.Completeness)
+			for _, state := range []string{"active", "draining"} {
+				require.Zero(t, registrationMetric(t, metrics, "registrations", map[string]string{"state": state}))
+			}
+			for _, event := range []string{"adopted", "retired", "ended"} {
+				require.Equal(t, float64(1), registrationMetric(t, metrics, "registrations_total", map[string]string{"event": event}))
+			}
+		})
+	}
 }

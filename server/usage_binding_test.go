@@ -508,14 +508,14 @@ func TestUsageBindingDelegatedDrain(t *testing.T) {
 }
 
 func TestUsageBindingRetiredAdoption(t *testing.T) {
-	for _, cause := range []string{"other", "shutdown"} {
+	for _, cause := range []string{"other", "cutoff"} {
 		t.Run(cause, func(t *testing.T) {
 			f := newUsageBindingFixture(t, "mem")
 			home := newLocalHome(RegistrationRef{})
 			if cause == "other" {
 				home.retire()
 			} else {
-				f.tracker.stop()
+				f.tracker.seal(f.now)
 			}
 			f.tracker.adopt(home, f.now)
 			require.Zero(t, registrationMetric(t, f.metrics, "registrations_total", map[string]string{"event": "adopted"}))

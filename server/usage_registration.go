@@ -35,7 +35,7 @@ type registrationUsage struct {
 	mu                                    sync.Mutex
 	summarize                             bool
 	adopted, retiredAt                    time.Time
-	finishedAt                            time.Time
+	finishedAt, observedThrough           time.Time
 	refs                                  uint64
 	retired, finished, frozen, incomplete bool
 	endReason                             string
@@ -63,7 +63,7 @@ func newRegistrationUsage(m *usageMetrics, now time.Time) *registrationUsage {
 	if m == nil {
 		m = newUsageMetrics(nil)
 	}
-	r := &registrationUsage{metrics: m, adopted: now, clock: time.Now}
+	r := &registrationUsage{metrics: m, adopted: now, observedThrough: now, clock: time.Now}
 	m.registrations.With("event", "adopted").Add(1)
 	m.currentRegistrations.With("state", "active").Add(1)
 	return r
@@ -97,6 +97,7 @@ func (p *usagePin) begin(ingress Ingress, now time.Time) *guestUsage {
 		return nil
 	}
 	p.consumed = true
+	r.observeLocked(now)
 	g := &guestUsage{registration: r, ingress: usageIngress(ingress), started: now}
 	r.total.GuestCount++
 	r.total.CurrentGuests++
@@ -182,7 +183,9 @@ func (g *guestUsage) credit(dir usageDirection, kind usageCategory, n int) {
 	r.total.Bytes += bytes
 	r.total.PayloadBytes[dir][kind] += bytes
 	r.total.MaxGuestBytes = max(r.total.MaxGuestBytes, g.bytes)
-	minute := r.clock().UTC().Truncate(time.Minute)
+	writtenAt := r.clock()
+	r.observeLocked(writtenAt)
+	minute := writtenAt.UTC().Truncate(time.Minute)
 	if !minute.Equal(r.minute) {
 		r.minute, r.minuteBytes = minute, 0
 	}
@@ -214,7 +217,8 @@ func (g *guestUsage) exit(now time.Time) {
 	if !r.accountingClosed() {
 		r.total.CurrentGuests--
 		r.total.HasLastGuestExit = true
-		r.total.LastGuestExitDelay = now.Sub(r.adopted)
+		r.total.LastGuestExitDelay = max(r.total.LastGuestExitDelay, now.Sub(r.adopted))
+		r.observeLocked(now)
 		if r.summarize {
 			countUsageExposure(&r.total.ExitsLE, r.total.Bytes)
 		}
@@ -263,6 +267,12 @@ func (r *registrationUsage) retireUsage(reason string, now time.Time) registrati
 	var transition registrationTransition
 	if cutoff := r.cutoffTime(); cutoff != nil {
 		transition = r.freezeLocked(*cutoff)
+		if transition.retired && !now.After(*cutoff) {
+			// This callback closed accounting, and the home observed actual
+			// retirement through cutoff. Both facts belong in this final.
+			r.setRetirementLocked(reason, now)
+			transition.activeDuration = r.total.ActiveDuration
+		}
 	} else {
 		transition = r.retireLocked(reason, now)
 	}
@@ -286,19 +296,37 @@ func (r *registrationUsage) freezeUsage(now time.Time) registrationObservation {
 	return registrationObservation{registration: r, transition: transition, cutoff: true}
 }
 
-func (r *registrationUsage) freezeLocked(now time.Time) registrationTransition {
+func (r *registrationUsage) freezeLocked(cutoff time.Time) registrationTransition {
 	if r.finished {
 		return registrationTransition{}
 	}
-	r.frozen, r.incomplete = true, true
-	transition := r.retireLocked("shutdown", now)
-	if !r.finished {
-		r.finished = true
-		r.finishedAt = now
-		transition.ended = true
-		transition.drainingDelta--
+	r.frozen, r.incomplete, r.finished = true, true, true
+	r.finishedAt = cutoff
+	transition := registrationTransition{ended: true}
+	if r.retired {
+		transition.drainingDelta = -1
+	} else {
+		// Close the active accounting interval without claiming the home retired.
+		r.endReason = "shutdown"
+		r.total.ActiveDuration = cutoff.Sub(r.adopted)
+		transition.retired = true
+		transition.activeDuration = r.total.ActiveDuration
 	}
 	return transition
+}
+
+// observeLocked orders cumulative observations with the events they include.
+// Event callers can capture their time before waiting to acquire mu.
+func (r *registrationUsage) observeLocked(at time.Time) time.Time {
+	if at.After(r.observedThrough) {
+		r.observedThrough = at
+	}
+	return r.observedThrough
+}
+
+func (r *registrationUsage) snapshotTimeLocked(at time.Time) time.Time {
+	r.observeLocked(at)
+	return r.observeLocked(r.clock())
 }
 
 // A producer linearizes at this load while holding its registration lock.
@@ -316,7 +344,7 @@ func (r *registrationUsage) totals() usage.Totals {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	total := r.total
-	if !r.retired {
+	if !r.retired && !r.frozen {
 		total.ActiveDuration = r.clock().Sub(r.adopted)
 	}
 	return total
@@ -330,10 +358,7 @@ type registrationTransition struct {
 	activeDuration time.Duration
 }
 
-func (r *registrationUsage) retireLocked(reason string, now time.Time) registrationTransition {
-	if r.retired {
-		return registrationTransition{}
-	}
+func (r *registrationUsage) setRetirementLocked(reason string, now time.Time) {
 	// Shutdown can be observed before ordinary authority retirement. It
 	// supplies the cause, never an earlier retirement time or admission cutoff.
 	if r.stoppedAt != nil {
@@ -342,12 +367,20 @@ func (r *registrationUsage) retireLocked(reason string, now time.Time) registrat
 		}
 	}
 	r.retired, r.retiredAt = true, now
+	r.observeLocked(now)
 	r.endReason = usageEndReason(reason)
 	r.total.ActiveDuration = now.Sub(r.adopted)
+}
+
+func (r *registrationUsage) retireLocked(reason string, now time.Time) registrationTransition {
+	if r.retired || r.frozen {
+		return registrationTransition{}
+	}
+	r.setRetirementLocked(reason, now)
 	transition := registrationTransition{retired: true, activeDuration: r.total.ActiveDuration}
 	if r.refs == 0 {
 		r.finished = true
-		r.finishedAt = now
+		r.finishedAt = r.snapshotTimeLocked(now)
 		transition.ended = true
 	} else {
 		transition.drainingDelta = 1
@@ -360,7 +393,7 @@ func (r *registrationUsage) finishLocked(now time.Time) registrationTransition {
 		return registrationTransition{}
 	}
 	r.finished = true
-	r.finishedAt = now
+	r.finishedAt = r.snapshotTimeLocked(now)
 	return registrationTransition{ended: true, drainingDelta: -1}
 }
 

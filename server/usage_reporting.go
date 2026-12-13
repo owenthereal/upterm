@@ -131,7 +131,7 @@ func (r *registrationUsage) checkpoint(now time.Time) {
 		return
 	}
 	p.checkpointBytes = r.total.Bytes
-	record := r.recordLocked("checkpoint", now)
+	record := r.recordLocked("checkpoint", r.snapshotTimeLocked(now))
 	r.mu.Unlock()
 	r.offer(record)
 }
@@ -145,7 +145,7 @@ func (r *registrationUsage) recordLocked(status string, now time.Time) usage.Rec
 	record.Totals = r.total
 	if r.retired {
 		record.RetiredAt = r.retiredAt.UTC()
-	} else {
+	} else if !r.frozen {
 		record.ActiveDuration = now.Sub(r.adopted)
 	}
 	record.Completeness = "complete_so_far"

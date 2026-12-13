@@ -56,7 +56,7 @@ func (t *usageTracker) adopt(h *localHome, now time.Time) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.stoppedAt.Load() != nil || t.sealed {
+	if t.sealed {
 		return
 	}
 	r := newRegistrationUsage(t.metrics, now)
