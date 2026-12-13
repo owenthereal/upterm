@@ -46,12 +46,10 @@ func newUsageBindingFixture(t *testing.T, network string) *usageBindingFixture {
 		if runtime.GOOS == "windows" {
 			t.Skip("Unix sockets unavailable")
 		}
-		provider = &UnixProvider{}
+		provider = unixProvider(t)
+	} else {
+		require.NoError(t, provider.SetOpts(nil))
 	}
-	dir, err := os.MkdirTemp("/private/tmp", "usage-binding-")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	require.NoError(t, provider.SetOpts(NetworkOptions{"session-socket-dir": dir, "sshd-socket-path": filepath.Join(dir, "sshd")}))
 	dialer := provider.Session()
 	tracker := newUsageTracker(newUsageMetrics(p), dialer)
 	handler := newStreamlocalForwardHandler(work.owner, sm, dialer, sessions, logger)
@@ -942,4 +940,134 @@ func TestUsageBindingServerShutdownCause(t *testing.T) {
 	reason := r.endReason
 	r.mu.Unlock()
 	require.Equal(t, "shutdown", reason, "known server stop must precede its induced proxy disconnect")
+}
+
+// Unix fixtures must honor the platform's temporary directory. Memory
+// fixtures need no writable temporary directory at all.
+func TestUsageBindingPortableFixture(t *testing.T) {
+	root, err := os.MkdirTemp("", "ub")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	for _, network := range []string{"mem", "unix"} {
+		t.Run(network, func(t *testing.T) {
+			temporary := root
+			if network == "mem" {
+				temporary = filepath.Join(root, "does-not-exist")
+			}
+			t.Setenv("TMPDIR", temporary)
+			t.Setenv("TMP", temporary)
+			t.Setenv("TEMP", temporary)
+			f := newUsageBindingFixture(t, network)
+			if network == "unix" {
+				dialer := f.dialer.(*unixSessionDialListener)
+				require.Equal(t, filepath.Clean(root), filepath.Dir(dialer.SocketDir), "Unix fixture ignored the platform temporary directory")
+			}
+			reg, r := f.adopt()
+			raw := f.dial(f.bind(reg))
+			guest := (&upstreamConn{raw: raw}).takeUsage(nil, Ingress_INGRESS_SSH, f.now)
+			require.NotNil(t, guest)
+			require.Same(t, r, guest.registration)
+			guest.exit(f.now)
+		})
+	}
+}
+
+// The old pin can precede replacement while the provider's dial reaches the
+// successor. Validation must preserve forwarding without choosing either owner.
+func TestUsageBindingReservedBeforeReplacement(t *testing.T) {
+	for _, network := range []string{"mem", "unix"} {
+		t.Run(network, func(t *testing.T) {
+			f := newUsageBindingFixture(t, network)
+			reg, original := f.adopt()
+			f.bind(reg)
+			pending := f.tracker.reserve(f.dialer, reg.ID())
+			require.Equal(t, uint64(1), usageRefs(original))
+			gate := newOwnershipGate()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			type dialResult struct {
+				conn net.Conn
+				err  error
+			}
+			result := make(chan dialResult, 1)
+			received := false
+			t.Cleanup(func() {
+				gate.release()
+				cancel()
+				if !received {
+					select {
+					case r := <-result:
+						if r.conn != nil {
+							_ = r.conn.Close()
+						}
+					case <-time.After(5 * time.Second):
+						t.Error("reserved dial did not return during cleanup")
+					}
+				}
+			})
+			go func() {
+				gate.hold()
+				raw, err := f.dialer.DialContext(ctx, reg.ID())
+				conn, err := pending.complete(raw, err)
+				result <- dialResult{conn, err}
+			}()
+			receiveWithin(t, gate.entered, "dial did not reach the post-reservation barrier")
+			next, successor := f.adopt()
+			require.Equal(t, reg.home.Ref(), next.home.Ref())
+			require.NotSame(t, reg.home, next.home)
+			nextLn := f.bind(next)
+			accepted := make(chan net.Conn, 1)
+			go func() { peer, _ := nextLn.Accept(); accepted <- peer }()
+			gate.release()
+			var outcome dialResult
+			select {
+			case outcome = <-result:
+				received = true
+			case <-time.After(5 * time.Second):
+				t.Fatal("successor dial did not complete")
+			}
+			require.NoError(t, outcome.err)
+			require.NotNil(t, outcome.conn)
+			defer outcome.conn.Close()
+			var peer net.Conn
+			select {
+			case peer = <-accepted:
+			case <-time.After(5 * time.Second):
+				t.Fatal("successor did not accept the reserved dial")
+			}
+			require.NotNil(t, peer)
+			defer peer.Close()
+			require.False(t, usageIncomplete(original))
+			require.False(t, usageIncomplete(successor))
+			require.Zero(t, registrationMetric(t, f.metrics, "unresolved_guests_total", nil), "dial completion alone is not a forwarded guest")
+			require.False(t, f.handler.untrack(reg), "late old cleanup cleared the successor")
+			guest := (&upstreamConn{raw: outcome.conn}).takeUsage(nil, Ingress_INGRESS_SSH, f.now)
+			require.NotNil(t, guest)
+			n, err := outcome.conn.Write([]byte("new socket"))
+			require.NoError(t, err)
+			require.Equal(t, 10, n)
+			delivered := make([]byte, 10)
+			_, err = io.ReadFull(peer, delivered)
+			require.NoError(t, err)
+			require.Equal(t, "new socket", string(delivered))
+			guest.credit(usageGuestToHost, usageUnknown, n)
+			n, err = peer.Write([]byte("reply"))
+			require.NoError(t, err)
+			require.Equal(t, 5, n)
+			replied := make([]byte, 5)
+			_, err = io.ReadFull(outcome.conn, replied)
+			require.NoError(t, err)
+			require.Equal(t, "reply", string(replied))
+			guest.credit(usageHostToGuest, usageUnknown, n)
+			guest.exit(f.now)
+			require.Equal(t, 1.0, registrationMetric(t, f.metrics, "unresolved_guests_total", nil))
+			require.Equal(t, 15.0, registrationMetric(t, f.metrics, "unresolved_bytes_total", nil))
+			require.Zero(t, original.totals().GuestCount)
+			require.Zero(t, successor.totals().GuestCount)
+			require.Zero(t, original.totals().Bytes)
+			require.Zero(t, successor.totals().Bytes)
+			require.True(t, usageIncomplete(original))
+			require.True(t, usageIncomplete(successor))
+			require.Zero(t, usageRefs(original)+usageRefs(successor))
+		})
+	}
 }
