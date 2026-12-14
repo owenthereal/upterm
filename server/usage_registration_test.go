@@ -520,11 +520,16 @@ func TestUsageRegistrationSummariesDisabled(t *testing.T) {
 	require.Equal(t, 5*time.Second, got.LastGuestExitDelay)
 	require.Equal(t, 1.0, registrationMetric(t, reg, "guests_total", map[string]string{"ingress": "unknown"}))
 	require.Zero(t, registrationMetric(t, reg, "guests_active", map[string]string{"ingress": "unknown"}))
+	firstGuestBounds := []float64{1, 5, 15, 60, 300, 900, 3600, 14400, 86400}
+	lifetimeBounds := append(firstGuestBounds, 604800, 2592000)
 	for _, tc := range []struct {
-		name string
-		sum  float64
+		name   string
+		sum    float64
+		bounds []float64
 	}{
-		{"guest_seconds", 5}, {"registration_seconds", 15}, {"first_guest_seconds", 0},
+		{"guest_seconds", 5, lifetimeBounds},
+		{"registration_seconds", 15, lifetimeBounds},
+		{"first_guest_seconds", 0, firstGuestBounds},
 	} {
 		family := gatherUsageFamily(t, reg, "test_server_usage_"+tc.name)
 		require.Len(t, family.GetMetric(), 1)
@@ -533,9 +538,15 @@ func TestUsageRegistrationSummariesDisabled(t *testing.T) {
 		require.Equal(t, tc.sum, h.GetSampleSum())
 		var bounds []float64
 		for _, bucket := range h.GetBucket() {
-			bounds = append(bounds, bucket.GetUpperBound())
+			bound := bucket.GetUpperBound()
+			bounds = append(bounds, bound)
+			var count uint64
+			if tc.sum <= bound {
+				count = 1
+			}
+			require.Equal(t, count, bucket.GetCumulativeCount(), "%s bucket up to %v seconds", tc.name, bound)
 		}
-		require.Equal(t, []float64{1, 5, 15, 60, 300, 900, 3600, 14400, 86400}, bounds)
+		require.Equal(t, tc.bounds, bounds, "%s bucket bounds", tc.name)
 	}
 }
 
