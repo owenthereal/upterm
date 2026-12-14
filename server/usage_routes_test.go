@@ -286,7 +286,12 @@ func TestUsageRoutesDelegatedAdmission(t *testing.T) {
 				require.NoError(t, ch.Close())
 			}
 			_ = c.Close()
-			require.Eventually(t, func() bool { return usageRefs(r) == 0 }, time.Second, time.Millisecond)
+			// Unresolved guests release their registration refs before forwarding.
+			// Wait for the proxy to join the writers before checking byte counts.
+			require.Eventually(t, func() bool {
+				active, found := gatherValue(t, routingReg, "test_server_routing_active_connections_count", nil)
+				return found && active == 0 && usageRefs(r) == 0
+			}, time.Second, time.Millisecond)
 			total := r.totals()
 			require.Zero(t, total.CurrentGuests)
 			if state == "allow" {
