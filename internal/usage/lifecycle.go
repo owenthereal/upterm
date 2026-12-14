@@ -29,7 +29,7 @@ func NewReporting(identity *Identity, sink Sink) *Reporting {
 // a parser error. The command warns once; the server keeps aggregate metrics.
 func InvalidReporting(reason string) *Reporting {
 	switch reason {
-	case "expansion", "credentials", "identity", "scope", "region", "endpoint", "key_reuse",
+	case "reporting", "expansion", "credentials", "identity", "scope", "region", "endpoint", "key_reuse",
 		"hmac_key_missing", "hmac_key_unreadable", "hmac_key_oversize", "hmac_key_format",
 		"otlp_key_missing", "otlp_key_unreadable", "otlp_key_oversize", "otlp_key_format":
 	default:

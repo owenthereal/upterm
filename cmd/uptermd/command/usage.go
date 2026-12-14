@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,21 +30,27 @@ func resolveUsage(v *viper.Viper, diagnosticDSN string) *usage.Reporting {
 }
 func (u usageResolver) resolve(v *viper.Viper, diagnosticDSN string) *usage.Reporting {
 	// Do not decode, expand or read any optional field or secret while disabled.
-	if !v.GetBool("usage-reporting") {
+	if !v.IsSet("usage-reporting") {
+		return nil
+	}
+	enabled, err := strconv.ParseBool(v.GetString("usage-reporting"))
+	if err != nil {
+		return usage.InvalidReporting("reporting")
+	}
+	if !enabled {
 		return nil
 	}
 	opt := struct{ Scope, Region, HMACFile, Endpoint, OTLPFile string }{
 		v.GetString("usage-scope"), v.GetString("usage-region"), v.GetString("usage-hmac-key-file"), v.GetString("usage-otlp-endpoint"), v.GetString("usage-otlp-key-file"),
 	}
-	explicitHMAC, explicitOTLP := opt.HMACFile != "", opt.OTLPFile != ""
 	if err := envexpand.ExpandStruct(&opt); err != nil {
 		return usage.InvalidReporting("expansion")
 	}
-	hmacText, cause := u.credential(opt.HMACFile, explicitHMAC, "UPTERMD_USAGE_HMAC_KEY")
+	hmacText, cause := u.credential(opt.HMACFile, v.IsSet("usage-hmac-key-file"), "UPTERMD_USAGE_HMAC_KEY")
 	if cause != "" {
 		return usage.InvalidReporting("hmac_key_" + cause)
 	}
-	otlp, cause := u.credential(opt.OTLPFile, explicitOTLP, "UPTERMD_USAGE_OTLP_KEY")
+	otlp, cause := u.credential(opt.OTLPFile, v.IsSet("usage-otlp-key-file"), "UPTERMD_USAGE_OTLP_KEY")
 	if cause != "" {
 		return usage.InvalidReporting("otlp_key_" + cause)
 	}
@@ -91,6 +98,11 @@ func (u usageResolver) credential(path string, explicit bool, env string) (value
 		}
 		value = string(raw)
 	} else {
+		// Viper ignores empty environment variables. An empty file option
+		// still disallows falling back to the raw key.
+		if _, set := u.lookupEnv(env + "_FILE"); set {
+			return "", "missing"
+		}
 		value, _ = u.lookupEnv(env)
 	}
 	if len(value) > maxUsageCredential {

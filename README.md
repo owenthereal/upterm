@@ -785,8 +785,8 @@ credential files are untouched while disabled.
 The two **raw secret environment variables** are `UPTERMD_USAGE_HMAC_KEY` and
 `UPTERMD_USAGE_OTLP_KEY`. Each is used only when its corresponding file path is
 omitted. File precedence is independent for the two keys, so mixed sources
-work. A bad explicit file disables reporting without falling back to the
-environment. Raw keys have no CLI flags or configuration-file keys and are
+work. An empty path or a bad file disables reporting without falling back to
+the environment. Raw keys have no CLI flags or configuration-file keys and are
 never expanded. Runtime secret injection works without a shell or a mount.
 
 Use a dedicated, cryptographically random **32-byte HMAC key**, encoded once
@@ -847,6 +847,7 @@ upterm_uptermd_usage_configuration{state="invalid"} == 1
 
 Invalid settings disable summaries only. The relay keeps serving and logs
 `usage reporting disabled: invalid configuration` once, with a `reason`.
+For `reporting`, set `usage-reporting` to `true` or `false`.
 For `expansion`, check runtime variables. For `scope`, `region` or `endpoint`,
 check the corresponding option. For `hmac_key_*` or `otlp_key_*`, check for
 a missing, unreadable, oversized or incorrectly formatted credential,

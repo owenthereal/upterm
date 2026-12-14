@@ -104,6 +104,83 @@ func TestUsageConfig(t *testing.T) {
 	})
 }
 
+func TestUsageConfigReportingSwitch(t *testing.T) {
+	for _, tc := range []struct{ value, state string }{
+		{"2", "invalid"}, {`""`, "invalid"}, {"0", "disabled"}, {"1", "enabled"},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			resetUptermdEnv(t)
+			t.Setenv("UPTERMD_USAGE_HMAC_KEY", usageTestHMAC())
+			t.Setenv("UPTERMD_USAGE_OTLP_KEY", usageTestOTLP)
+			path := filepath.Join(t.TempDir(), "uptermd.yaml")
+			require.NoError(t, os.WriteFile(path, []byte("usage-reporting: "+tc.value+"\n"), 0600))
+			root := Root()
+			require.NoError(t, root.ParseFlags([]string{"--config", path, "--usage-scope=test", "--usage-otlp-endpoint=https://example.invalid/logs"}))
+			v, opt, err := resolveConfig(root)
+			require.NoError(t, err)
+			resolver := usageResolver{readFile: readUsageFile, lookupEnv: func(name string) (string, bool) {
+				require.Equal(t, "enabled", tc.state, "unexpected credential lookup")
+				return os.LookupEnv(name)
+			}}
+			r := resolver.resolve(v, opt.SentryDSN)
+			switch tc.state {
+			case "invalid":
+				require.Equal(t, "reporting", r.Reason())
+				require.Nil(t, r.Start(nil))
+			case "disabled":
+				require.Nil(t, r)
+			case "enabled":
+				require.NotNil(t, r.Identity)
+			}
+		})
+	}
+}
+
+func TestUsageConfigEmptyKeyFile(t *testing.T) {
+	for _, key := range []string{"hmac", "otlp"} {
+		for _, source := range []string{"flag", "config", "environment", "flag overrides empty environment"} {
+			t.Run(key+" "+source, func(t *testing.T) {
+				resetUptermdEnv(t)
+				t.Setenv("UPTERMD_USAGE_HMAC_KEY", usageTestHMAC())
+				t.Setenv("UPTERMD_USAGE_OTLP_KEY", usageTestOTLP)
+				option := "usage-" + key + "-key-file"
+				raw := "UPTERMD_USAGE_" + strings.ToUpper(key) + "_KEY"
+				args := []string{"--usage-reporting", "--usage-scope=test", "--usage-otlp-endpoint=https://example.invalid/logs"}
+				switch source {
+				case "flag":
+					args = append(args, "--"+option+"=")
+				case "config":
+					path := filepath.Join(t.TempDir(), "uptermd.yaml")
+					require.NoError(t, os.WriteFile(path, []byte(option+": \"\"\n"), 0600))
+					args = append(args, "--config", path)
+				case "environment":
+					t.Setenv(raw+"_FILE", "")
+				case "flag overrides empty environment":
+					t.Setenv(raw+"_FILE", "")
+					path := filepath.Join(t.TempDir(), key)
+					require.NoError(t, os.WriteFile(path, []byte(os.Getenv(raw)), 0600))
+					args = append(args, "--"+option+"="+path)
+				}
+				root := Root()
+				require.NoError(t, root.ParseFlags(args))
+				v, opt, err := resolveConfig(root)
+				require.NoError(t, err)
+				resolver := usageResolver{readFile: readUsageFile, lookupEnv: func(name string) (string, bool) {
+					require.NotEqual(t, raw, name, "an explicit path must prevent raw key lookup")
+					return os.LookupEnv(name)
+				}}
+				r := resolver.resolve(v, opt.SentryDSN)
+				if source == "flag overrides empty environment" {
+					require.NotNil(t, r.Identity)
+					return
+				}
+				require.Equal(t, key+"_key_missing", r.Reason())
+				require.Nil(t, r.Start(nil))
+			})
+		}
+	}
+}
+
 func TestUsageConfigCredentialSources(t *testing.T) {
 	for _, source := range []string{"environment", "files", "mixed hmac file", "mixed otlp file"} {
 		t.Run(source, func(t *testing.T) {
@@ -383,7 +460,7 @@ func (b *usageLogBuffer) Write(p []byte) (int, error) {
 func (b *usageLogBuffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return b.b.String() }
 
 func TestUsageConfigCommand(t *testing.T) {
-	for _, mode := range []string{"disabled", "invalid", "pasted DSN", "unreadable file", "enabled", "early failure"} {
+	for _, mode := range []string{"disabled", "invalid switch", "invalid", "pasted DSN", "unreadable file", "enabled", "early failure"} {
 		t.Run(mode, func(t *testing.T) {
 			resetUptermdEnv(t)
 			unsetEnv(t, "UNSET_USAGE_TEST_VALUE")
@@ -405,13 +482,16 @@ func TestUsageConfigCommand(t *testing.T) {
 			}})
 			wsAddr := freeAddr(t)
 			args := []string{"--ssh-addr", freeAddr(t), "--ws-addr", wsAddr, "--network=mem", "--usage-scope=test", "--usage-otlp-endpoint=https://example.invalid/logs"}
-			if mode == "disabled" {
+			if mode == "disabled" || mode == "invalid switch" {
 				args = append(args, "--usage-region=${UNSET_USAGE_TEST_VALUE}")
 			} else {
 				args = append(args, "--usage-reporting")
 			}
 			var wantReason string
 			switch mode {
+			case "invalid switch":
+				t.Setenv("UPTERMD_USAGE_REPORTING", "treu")
+				wantReason = "reporting"
 			case "invalid":
 				t.Setenv("UPTERMD_USAGE_HMAC_KEY", "private-invalid-credential!")
 				wantReason = "hmac_key_format"
@@ -458,7 +538,7 @@ func TestUsageConfigCommand(t *testing.T) {
 			case "disabled":
 				require.Nil(t, r)
 				require.NotContains(t, log.String(), usageConfigWarning)
-			case "invalid", "pasted DSN", "unreadable file":
+			case "invalid switch", "invalid", "pasted DSN", "unreadable file":
 				require.Equal(t, wantReason, r.Reason())
 				require.Contains(t, log.String(), `"reason":"`+wantReason+`"`)
 				require.Equal(t, 1, strings.Count(log.String(), usageConfigWarning))
@@ -466,7 +546,7 @@ func TestUsageConfigCommand(t *testing.T) {
 				require.NotNil(t, r.Identity)
 			}
 			require.True(t, r.Start(nil) == nil, "command must close the reporting run")
-			for _, secret := range []string{usageTestHMAC(), usageTestOTLP, "private-invalid-credential!", "private-key", "private-path", "example.invalid"} {
+			for _, secret := range []string{usageTestHMAC(), usageTestOTLP, "treu", "private-invalid-credential!", "private-key", "private-path", "example.invalid"} {
 				require.NotContains(t, log.String(), secret)
 			}
 		})
