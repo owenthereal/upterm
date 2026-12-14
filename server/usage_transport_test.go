@@ -421,14 +421,25 @@ func TestUsageTransportGate(t *testing.T) {
 	require.NoError(t, err)
 	ch, requests, err := u.conn.OpenChannel("session", nil)
 	require.NoError(t, err)
-	go ssh.DiscardRequests(requests)
+	channelClosed := make(chan struct{})
+	go func() {
+		ssh.DiscardRequests(requests)
+		close(channelClosed)
+	}()
 	_, err = ch.Write([]byte("gate"))
 	require.NoError(t, err)
 	b := make([]byte, 4)
 	_, err = io.ReadFull(ch, b)
 	require.NoError(t, err)
 	require.Equal(t, "gate", string(b))
-	_ = ch.Close()
+	require.NoError(t, ch.Close())
+	// Receive the peer's channel-close reply before closing TCP, so unread
+	// SSH traffic cannot turn this graceful close into a connection reset.
+	select {
+	case <-channelClosed:
+	case <-time.After(time.Second):
+		t.Fatal("channel close exchange did not finish")
+	}
 	u.Close()
 	awaitUsageEnds(t, reg, 1)
 	require.Equal(t, []string{"forward/normal"}, usageEndings(t, reg))
