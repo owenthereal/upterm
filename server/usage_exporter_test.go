@@ -1,11 +1,16 @@
 package server
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
 	"github.com/go-kit/kit/metrics/provider"
 	"github.com/owenthereal/upterm/internal/usage"
+	"github.com/owenthereal/upterm/internal/usage/sentryotlp"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
-	"testing"
 )
 
 // Catches missing export observer metrics, unbounded labels, and unsupported
@@ -58,6 +63,43 @@ func TestUsageExporterMetrics(t *testing.T) {
 			observer.Depth(0, 0)
 			bytes, _ = gatherValue(t, reg, "test_server_usage_export_queue_bytes", nil)
 			require.Zero(t, bytes)
+		})
+	}
+}
+
+// A failed batch must reach Prometheus with its bounded HTTP outcome once
+// per record, without also claiming acknowledgment or rejection.
+func TestUsageExporterHTTPOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		want   string
+	}{
+		{401, "unauthorized"},
+		{404, "client_error"},
+		{502, "server_error"},
+		{204, "unknown"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+			}))
+			defer receiver.Close()
+			sink, err := sentryotlp.New(receiver.URL, "fixture", receiver.Client())
+			require.NoError(t, err)
+			p, reg := newTestMetrics(t)
+			exporter := usage.NewExporter(sink, newUsageMetrics(p))
+			now := time.Now()
+			for range 2 {
+				require.True(t, exporter.Offer(usage.Record{
+					Status: "final", Completeness: "incomplete", EndReason: "shutdown",
+					AdoptedAt: now, ObservedAt: now,
+				}))
+			}
+			exporter.Seal()
+			exporter.Close(t.Context())
+			require.Equal(t, 2.0, usageValue(t, reg, "export_records_total", map[string]string{"status": "final", "outcome": tc.want}))
+			require.Equal(t, 2.0, usageValue(t, reg, "export_records_total", map[string]string{"outcome": "enqueued"}))
+			require.Equal(t, 4.0, usageValue(t, reg, "export_records_total", nil))
 		})
 	}
 }

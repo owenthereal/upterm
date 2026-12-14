@@ -20,11 +20,12 @@ const (
 // Result describes mutually exclusive confirmed dispositions. The unconfirmed
 // remainder is unknown. Invalid counts make the whole batch unknown.
 // Outcome is one of unknown, timeout, cancelled, throttled, transport_error,
-// invalid_response, or oversize; other values become unknown. Empty is valid
-// when every record has a confirmed disposition. Oversize denotes local
-// encoding rejection, not endpoint rejection. RetryAfter applies to throttled
-// results only. Positive intervals are honored; missing/invalid intervals use
-// a one-second fallback. Both waits are interruptible by shutdown.
+// unauthorized, client_error, server_error, invalid_response, or oversize.
+// Other values become unknown. Empty is valid when every record has a
+// confirmed disposition. Oversize denotes a local encoding rejection.
+// RetryAfter applies to throttled results only. Positive intervals are honored.
+// Missing or invalid intervals use a one-second fallback. Shutdown can
+// interrupt both waits.
 // A non-success HTTP status alone does not establish record-level rejection;
 // sinks must leave unconfirmed counts at zero rather than invent a disposition.
 type Result struct {
@@ -347,7 +348,8 @@ func exportStatus(status string) string {
 }
 func exportOutcome(outcome string) string {
 	switch outcome {
-	case "timeout", "cancelled", "throttled", "transport_error", "invalid_response", "oversize":
+	case "timeout", "cancelled", "throttled", "transport_error", "invalid_response", "oversize",
+		"unauthorized", "client_error", "server_error":
 		return outcome
 	default:
 		return "unknown"

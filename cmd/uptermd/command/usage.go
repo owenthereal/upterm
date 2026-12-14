@@ -39,18 +39,18 @@ func (u usageResolver) resolve(v *viper.Viper, diagnosticDSN string) *usage.Repo
 	if err := envexpand.ExpandStruct(&opt); err != nil {
 		return usage.InvalidReporting("expansion")
 	}
-	hmacText, err := u.credential(opt.HMACFile, explicitHMAC, "UPTERMD_USAGE_HMAC_KEY")
-	if err != nil {
-		return usage.InvalidReporting("credentials")
+	hmacText, cause := u.credential(opt.HMACFile, explicitHMAC, "UPTERMD_USAGE_HMAC_KEY")
+	if cause != "" {
+		return usage.InvalidReporting("hmac_key_" + cause)
 	}
-	otlp, err := u.credential(opt.OTLPFile, explicitOTLP, "UPTERMD_USAGE_OTLP_KEY")
-	if err != nil {
-		return usage.InvalidReporting("credentials")
+	otlp, cause := u.credential(opt.OTLPFile, explicitOTLP, "UPTERMD_USAGE_OTLP_KEY")
+	if cause != "" {
+		return usage.InvalidReporting("otlp_key_" + cause)
 	}
 	key, err := base64.StdEncoding.Strict().DecodeString(hmacText)
 	// Re-encoding rejects embedded newlines and alternate textual encodings.
 	if err != nil || len(key) != 32 || base64.StdEncoding.EncodeToString(key) != hmacText {
-		return usage.InvalidReporting("credentials")
+		return usage.InvalidReporting("hmac_key_format")
 	}
 	compare := []string{otlp, diagnosticDSN}
 	if parsed, err := url.Parse(diagnosticDSN); err == nil && parsed.User != nil {
@@ -62,42 +62,49 @@ func (u usageResolver) resolve(v *viper.Viper, diagnosticDSN string) *usage.Repo
 		}
 	}
 	identity, err := usage.NewIdentity(opt.Scope, opt.Region, key)
+	if errors.Is(err, usage.ErrInvalidScope) {
+		return usage.InvalidReporting("scope")
+	}
+	if errors.Is(err, usage.ErrInvalidRegion) {
+		return usage.InvalidReporting("region")
+	}
 	if err != nil {
 		return usage.InvalidReporting("identity")
 	}
 	sink, err := sentryotlp.New(opt.Endpoint, otlp, nil)
+	if errors.Is(err, sentryotlp.ErrInvalidPublicKey) {
+		return usage.InvalidReporting("otlp_key_format")
+	}
 	if err != nil {
 		return usage.InvalidReporting("endpoint")
 	}
 	return usage.NewReporting(identity, sink)
 }
-func (u usageResolver) credential(path string, explicit bool, env string) (string, error) {
-	var raw []byte
+func (u usageResolver) credential(path string, explicit bool, env string) (value, cause string) {
 	if explicit {
 		if path == "" {
-			return "", errors.New("invalid usage credential")
+			return "", "missing"
 		}
-		var err error
-		raw, err = u.readFile(path)
+		raw, err := u.readFile(path)
 		if err != nil {
-			return "", errors.New("invalid usage credential")
+			return "", "unreadable"
 		}
+		value = string(raw)
 	} else {
-		value, _ := u.lookupEnv(env)
-		if len(value) > maxUsageCredential {
-			return "", errors.New("invalid usage credential")
-		}
-		raw = []byte(value)
+		value, _ = u.lookupEnv(env)
 	}
-	if len(raw) > maxUsageCredential {
-		return "", errors.New("invalid usage credential")
+	if len(value) > maxUsageCredential {
+		return "", "oversize"
 	}
-	value := strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
 	// Only LF or CRLF is a trailing line ending; a lone CR is not accepted.
-	if strings.HasSuffix(string(raw), "\r") || value == "" {
-		return "", errors.New("invalid usage credential")
+	if strings.HasSuffix(value, "\r") {
+		return "", "format"
 	}
-	return value, nil
+	value = strings.TrimSuffix(strings.TrimSuffix(value, "\n"), "\r")
+	if value == "" {
+		return "", "missing"
+	}
+	return value, ""
 }
 func readUsageFile(path string) ([]byte, error) {
 	f, err := os.Open(path)

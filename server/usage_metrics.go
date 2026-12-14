@@ -77,7 +77,9 @@ func (m *usageMetrics) Records(status, outcome string, n int) {
 		status = "invalid"
 	}
 	switch outcome {
-	case "enqueued", "sealed", "oversize", "invalid", "full", "evicted", "abandoned", "acknowledged", "rejected", "rejected_throttled", "timeout", "cancelled", "throttled", "transport_error", "invalid_response":
+	case "enqueued", "sealed", "oversize", "invalid", "full", "evicted", "abandoned",
+		"acknowledged", "rejected", "rejected_throttled", "timeout", "cancelled", "throttled",
+		"transport_error", "invalid_response", "unauthorized", "client_error", "server_error":
 	default:
 		outcome = "unknown"
 	}

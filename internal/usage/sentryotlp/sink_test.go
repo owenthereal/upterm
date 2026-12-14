@@ -371,7 +371,13 @@ func TestUsageOTLPResponse(t *testing.T) {
 		{name: "invalid retry", status: 503, retry: "garbage", want: usage.Result{Outcome: "throttled", RetryAfter: time.Second}},
 		{name: "negative retry", status: 429, retry: "-3", want: usage.Result{Outcome: "throttled", RetryAfter: time.Second}},
 		{name: "overflow retry", status: 429, retry: "99999999999999999999", want: usage.Result{Outcome: "throttled", RetryAfter: time.Second}},
-		{name: "bad request", status: 400, body: []byte(fakeAccount), want: usage.Result{Outcome: "unknown"}},
+		{name: "bad request", status: 400, body: []byte(fakeAccount), want: usage.Result{Outcome: "client_error"}},
+		{name: "unauthorized", status: 401, body: []byte(fakeSecret), want: usage.Result{Outcome: "unauthorized"}},
+		{name: "forbidden", status: 403, retry: "30", want: usage.Result{Outcome: "unauthorized"}},
+		{name: "other client error", status: 499, want: usage.Result{Outcome: "client_error"}},
+		{name: "internal error", status: 500, retry: "30", want: usage.Result{Outcome: "server_error"}},
+		{name: "other server error", status: 599, body: []byte(fakeAccount), want: usage.Result{Outcome: "server_error"}},
+		{name: "unknown status", status: 600, want: usage.Result{Outcome: "unknown"}},
 		{name: "no content", status: 204, want: usage.Result{Outcome: "unknown"}},
 	}
 	for _, tc := range cases {
@@ -491,7 +497,7 @@ func TestUsageOTLPConfig(t *testing.T) {
 	for _, key := range []string{"", "has space", "line\r\ninjection", "key=value", "key,other", "nonasciié", strings.Repeat("a", 129)} {
 		t.Run(fmt.Sprintf("key %q", key), func(t *testing.T) {
 			sink, err := New("https://example.test/logs", key, nil)
-			require.Error(t, err)
+			require.EqualError(t, err, "invalid usage public key")
 			require.Nil(t, sink)
 		})
 	}

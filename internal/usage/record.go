@@ -34,15 +34,20 @@ type Identity struct {
 	key                       [32]byte
 }
 
+var (
+	ErrInvalidScope  = errors.New("invalid usage deployment scope")
+	ErrInvalidRegion = errors.New("invalid usage region")
+)
+
 func NewIdentity(scope, region string, key []byte) (*Identity, error) {
 	if !validScope(scope) {
-		return nil, errors.New("invalid usage deployment scope")
+		return nil, ErrInvalidScope
 	}
 	if region == "" {
 		region = "unknown"
 	}
 	if !validScope(region) {
-		return nil, errors.New("invalid usage region")
+		return nil, ErrInvalidRegion
 	}
 	if len(key) != 32 {
 		return nil, errors.New("usage key must contain 32 bytes")

@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,7 +61,7 @@ func TestUsageConfig(t *testing.T) {
 		require.Zero(t, lookups)
 	})
 	for _, tc := range []struct{ name, field, value, reason string }{
-		{"missing scope", "usage-scope", "", "identity"}, {"bad scope", "usage-scope", "contains space", "identity"}, {"bad region", "usage-region", "é", "identity"}, {"long region", "usage-region", strings.Repeat("x", 65), "identity"},
+		{"missing scope", "usage-scope", "", "scope"}, {"bad scope", "usage-scope", "contains space", "scope"}, {"bad region", "usage-region", "é", "region"}, {"long region", "usage-region", strings.Repeat("x", 65), "region"},
 		{"bad endpoint", "usage-otlp-endpoint", "http://example.invalid", "endpoint"}, {"missing variable", "usage-region", "${UNSET_USAGE_TEST_VALUE}", "expansion"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -132,6 +131,14 @@ func TestUsageConfigCredentialSources(t *testing.T) {
 		})
 	}
 	for _, name := range []string{"hmac", "otlp"} {
+		t.Run(name+" unset", func(t *testing.T) {
+			resetUptermdEnv(t)
+			v := usageConfig(t)
+			unsetEnv(t, "UPTERMD_USAGE_"+strings.ToUpper(name)+"_KEY")
+			r := resolveUsage(v, "")
+			require.Equal(t, name+"_key_missing", r.Reason())
+			require.Nil(t, r.Start(nil))
+		})
 		for _, bad := range []string{"empty", "oversize", "malformed", "double newline", "missing file", "empty expanded path", "missing expanded path"} {
 			t.Run(name+" "+bad, func(t *testing.T) {
 				resetUptermdEnv(t)
@@ -142,19 +149,26 @@ func TestUsageConfigCredentialSources(t *testing.T) {
 				if name == "otlp" {
 					value = usageTestOTLP
 				}
+				want := name + "_key_format"
 				switch bad {
 				case "empty":
 					value = ""
+					want = name + "_key_missing"
 				case "oversize":
 					value = strings.Repeat("x", 4097)
+					want = name + "_key_oversize"
 				case "malformed":
 					value = "bad secret!"
 				case "double newline":
 					value += "\n\n"
+				case "missing file":
+					want = name + "_key_unreadable"
 				case "empty expanded path":
 					p = "${UNSET_USAGE_TEST_VALUE:-}"
+					want = name + "_key_missing"
 				case "missing expanded path":
 					p = "${UNSET_USAGE_TEST_VALUE}"
+					want = "expansion"
 				}
 				if !strings.Contains(bad, "path") && bad != "missing file" {
 					require.NoError(t, os.WriteFile(p, []byte(value), 0600))
@@ -162,7 +176,7 @@ func TestUsageConfigCredentialSources(t *testing.T) {
 				v.Set("usage-"+name+"-key-file", p)
 				r := resolveUsage(v, "")
 				require.NotNil(t, r)
-				require.NotEmpty(t, r.Reason())
+				require.Equal(t, want, r.Reason())
 				require.Nil(t, r.Start(nil))
 			})
 		}
@@ -194,7 +208,7 @@ func TestUsageConfigCredentialSources(t *testing.T) {
 		v.Set("usage-hmac-key", usageTestHMAC())
 		v.Set("usage-otlp-key", usageTestOTLP)
 		r := resolveUsage(v, "")
-		require.NotEmpty(t, r.Reason())
+		require.Equal(t, "hmac_key_missing", r.Reason())
 		require.Nil(t, r.Start(nil))
 	})
 }
@@ -328,13 +342,21 @@ func TestUsageConfigBindings(t *testing.T) {
 		require.Nil(t, resolveUsage(v, opt.SentryDSN))
 	})
 	for _, name := range []string{"HMAC", "OTLP"} {
-		for _, value := range []string{"", strings.Repeat("a", 4097), "bad key!", "${UNSET_USAGE_TEST_VALUE}", usageTestHMAC() + "\n\n"} {
-			t.Run("invalid environment "+name+" "+strconv.Itoa(len(value)), func(t *testing.T) {
+		for _, tc := range []struct{ name, value, cause string }{
+			{"empty", "", "missing"},
+			{"oversize", strings.Repeat("a", 4097), "oversize"},
+			{"malformed", "bad key!", "format"},
+			{"literal placeholder", "${UNSET_USAGE_TEST_VALUE}", "format"},
+			{"double newline", usageTestHMAC() + "\n\n", "format"},
+			{"lone carriage return", usageTestOTLP + "\r", "format"},
+			{"long", strings.Repeat("a", 129), "format"},
+		} {
+			t.Run("invalid environment "+name+" "+tc.name, func(t *testing.T) {
 				resetUptermdEnv(t)
 				v := usageConfig(t)
-				t.Setenv("UPTERMD_USAGE_"+name+"_KEY", value)
+				t.Setenv("UPTERMD_USAGE_"+name+"_KEY", tc.value)
 				r := resolveUsage(v, "")
-				require.NotEmpty(t, r.Reason())
+				require.Equal(t, strings.ToLower(name)+"_key_"+tc.cause, r.Reason())
 				require.Nil(t, r.Identity)
 			})
 		}
@@ -361,7 +383,7 @@ func (b *usageLogBuffer) Write(p []byte) (int, error) {
 func (b *usageLogBuffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return b.b.String() }
 
 func TestUsageConfigCommand(t *testing.T) {
-	for _, mode := range []string{"disabled", "invalid", "enabled", "early failure"} {
+	for _, mode := range []string{"disabled", "invalid", "pasted DSN", "unreadable file", "enabled", "early failure"} {
 		t.Run(mode, func(t *testing.T) {
 			resetUptermdEnv(t)
 			unsetEnv(t, "UNSET_USAGE_TEST_VALUE")
@@ -388,8 +410,17 @@ func TestUsageConfigCommand(t *testing.T) {
 			} else {
 				args = append(args, "--usage-reporting")
 			}
-			if mode == "invalid" {
+			var wantReason string
+			switch mode {
+			case "invalid":
 				t.Setenv("UPTERMD_USAGE_HMAC_KEY", "private-invalid-credential!")
+				wantReason = "hmac_key_format"
+			case "pasted DSN":
+				t.Setenv("UPTERMD_USAGE_OTLP_KEY", "https://private-key@example.invalid/1")
+				wantReason = "otlp_key_format"
+			case "unreadable file":
+				args = append(args, "--usage-otlp-key-file="+filepath.Join(t.TempDir(), "private-path"))
+				wantReason = "otlp_key_unreadable"
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -427,14 +458,15 @@ func TestUsageConfigCommand(t *testing.T) {
 			case "disabled":
 				require.Nil(t, r)
 				require.NotContains(t, log.String(), usageConfigWarning)
-			case "invalid":
-				require.Equal(t, "credentials", r.Reason())
+			case "invalid", "pasted DSN", "unreadable file":
+				require.Equal(t, wantReason, r.Reason())
+				require.Contains(t, log.String(), `"reason":"`+wantReason+`"`)
 				require.Equal(t, 1, strings.Count(log.String(), usageConfigWarning))
 			default:
 				require.NotNil(t, r.Identity)
 			}
 			require.True(t, r.Start(nil) == nil, "command must close the reporting run")
-			for _, secret := range []string{usageTestHMAC(), usageTestOTLP, "private-invalid-credential!", "example.invalid"} {
+			for _, secret := range []string{usageTestHMAC(), usageTestOTLP, "private-invalid-credential!", "private-key", "private-path", "example.invalid"} {
 				require.NotContains(t, log.String(), secret)
 			}
 		})
@@ -527,6 +559,6 @@ func TestUsageConfigExpandedFiles(t *testing.T) {
 	require.Zero(t, lookups)
 	v.Set("usage-hmac-key-file", dir)
 	r = resolver.resolve(v, "")
-	require.Equal(t, "credentials", r.Reason())
+	require.Equal(t, "hmac_key_unreadable", r.Reason())
 	require.Zero(t, lookups)
 }

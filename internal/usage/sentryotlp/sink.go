@@ -36,6 +36,8 @@ type Sink struct {
 
 var _ usage.Sink = (*Sink)(nil)
 
+var ErrInvalidPublicKey = errors.New("invalid usage public key")
+
 // New requires an explicit HTTPS project endpoint and a public Sentry key.
 // Its private client copy cannot follow redirects or attach ambient cookies.
 func New(endpoint, publicKey string, client *http.Client) (*Sink, error) {
@@ -50,12 +52,12 @@ func New(endpoint, publicKey string, client *http.Client) (*Sink, error) {
 		}
 	}
 	if len(publicKey) == 0 || len(publicKey) > 128 {
-		return nil, errors.New("invalid usage public key")
+		return nil, ErrInvalidPublicKey
 	}
 	for _, c := range []byte(publicKey) {
 		alphanumeric := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 		if !alphanumeric {
-			return nil, errors.New("invalid usage public key")
+			return nil, ErrInvalidPublicKey
 		}
 	}
 	var hc http.Client
@@ -154,6 +156,12 @@ func (s *Sink) Send(ctx context.Context, batch []usage.Record) usage.Result {
 		return oversize
 	case x.status == 0:
 		return usage.Result{Outcome: "transport_error"}
+	case x.status == http.StatusUnauthorized || x.status == http.StatusForbidden:
+		return usage.Result{Outcome: "unauthorized"}
+	case x.status/100 == 4:
+		return usage.Result{Outcome: "client_error"}
+	case x.status/100 == 5:
+		return usage.Result{Outcome: "server_error"}
 	case x.status != http.StatusOK:
 		return usage.Result{Outcome: "unknown"}
 	case err != nil || x.decoded.N != maxResponseBytes+1:
