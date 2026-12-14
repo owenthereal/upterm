@@ -403,6 +403,9 @@ func loadAuthorizedKeys(paths []string) (map[string]struct{}, error) {
 // routeCreds retains both kinds so a refreshed route can change locality.
 // gate marks credentials minted for a gate hop.
 type routeCreds struct {
+	// ingress is the bounded origin already verified during authorization.
+	// It stays with the credentials when a stale route is refreshed.
+	ingress    Ingress
 	relay, hop []ssh.AuthMethod
 	gate       bool
 }
@@ -795,7 +798,7 @@ func (a proxyAuth) prepare(conn ssh.ConnMetadata, pk ssh.PublicKey) (*preparedRo
 	if hop {
 		perms.Extensions = map[string]string{permHop: ""}
 	}
-	creds := routeCreds{relay: []ssh.AuthMethod{ssh.PublicKeys(signers...)}, gate: auth.GateProtocol == 1}
+	creds := routeCreds{relay: []ssh.AuthMethod{ssh.PublicKeys(signers...)}, gate: auth.GateProtocol == 1, ingress: auth.Ingress}
 	creds.hop = creds.relay
 	if auth.GateProtocol == 1 {
 		hopSigners, err := signHopCerts(conn, auth, a.Signers)

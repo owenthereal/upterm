@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"slices"
+	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // SessionAuthority is what a registration answers to, fixed when its home
@@ -70,9 +72,11 @@ func (r RegistrationRef) clone() RegistrationRef {
 // rebuild of its route, but never a new registration, even of the same ID and
 // generation. Its reference is private; callers receive bytes of their own.
 type localHome struct {
-	ref  RegistrationRef
-	held atomic.Bool
-	done chan struct{}
+	ref     RegistrationRef
+	held    atomic.Bool
+	done    chan struct{}
+	usageMu sync.Mutex // orders adoption against the first retirement
+	usage   *registrationUsage
 }
 
 func newLocalHome(ref RegistrationRef) *localHome {
@@ -86,10 +90,25 @@ func (h *localHome) Held() bool            { return h.held.Load() }
 func (h *localHome) Done() <-chan struct{} { return h.done }
 
 // retire ends the home. Only the first call does anything.
-func (h *localHome) retire() {
-	if h.held.Swap(false) {
-		close(h.done)
+func (h *localHome) retire(causes ...string) {
+	h.retireUsage(causes...).emit()
+}
+
+// retireUsage keeps the ownership fence at its original linearization point.
+// Callers holding an outer authority/session lock emit after releasing it.
+func (h *localHome) retireUsage(causes ...string) registrationObservation {
+	h.usageMu.Lock()
+	defer h.usageMu.Unlock()
+	if !h.held.Swap(false) {
+		return registrationObservation{}
 	}
+	cause := "other"
+	if len(causes) > 0 {
+		cause = causes[0]
+	}
+	observation := h.usage.retireUsage(cause, time.Now())
+	close(h.done)
+	return observation
 }
 
 // localAuthorityRegistry finds the homes of the registrations this node has

@@ -578,6 +578,8 @@ func (g *hopGate) request(r *ssh.Request) (bool, []byte, error) {
 // capabilities that admission named; it is delegated work, which a fence or
 // the drain latch refuses and a drain closes.
 func (p *SSHRouting) serveHopGate(ctx context.Context, peer sshPeer, auth *AuthRequest, key ssh.PublicKey, stage time.Duration, inst *routingInstruments) error {
+	leg := usageLegFrom(ctx)
+	leg.stage("admission")
 	g := &hopGate{auth: auth, key: key, lookup: p.Auth.authorities, now: time.Now}
 	var obligation *delegatedObligation
 	defer func() {
@@ -589,7 +591,10 @@ func (p *SSHRouting) serveHopGate(ctx context.Context, peer sshPeer, auth *AuthR
 	defer stopPreCtx()
 	// Timers close the transport independently of the request loop: Reply
 	// and channel rejection can themselves block on an unresponsive peer.
-	timer := time.AfterFunc(min(stage, gateTimeout), func() { _ = peer.conn.Close() })
+	timer := time.AfterFunc(min(stage, gateTimeout), func() {
+		leg.outcome("admission", "timeout")
+		_ = peer.conn.Close()
+	})
 	defer timer.Stop()
 	stopPre := context.AfterFunc(preCtx, func() { _ = peer.conn.Close() })
 	defer stopPre()
@@ -693,6 +698,9 @@ func (p *SSHRouting) serveHopGate(ctx context.Context, peer sshPeer, auth *AuthR
 				}
 				if gateName(r.Type) {
 					ok, b, err := g.request(r)
+					if err != nil {
+						leg.outcome("admission", "refused")
+					}
 					_ = r.Reply(ok, b)
 					if err != nil {
 						cancel()
@@ -724,6 +732,7 @@ func (p *SSHRouting) serveHopGate(ctx context.Context, peer sshPeer, auth *AuthR
 		return errGateRefused
 	}
 	if ref.Authority == AuthorityLocal && !session.IsClientKeyAllowed(key) {
+		leg.outcome("admission", "refused")
 		rejectCtx, stopReject := context.WithTimeout(heldCtx, min(stage, maxSSHRejectTimeout))
 		defer stopReject()
 		return rejectSSHChannels(rejectCtx, filtered, errUpstreamKeyRefused, nil)
@@ -738,8 +747,10 @@ func (p *SSHRouting) serveHopGate(ctx context.Context, peer sshPeer, auth *AuthR
 	pr := p.Auth.plan(peer.conn, target, routeCreds{relay: []ssh.AuthMethod{ssh.PublicKeys(signers...)}})
 	upstreamCtx, stopDial := context.WithTimeout(heldCtx, stage)
 	defer stopDial()
+	leg.stage("upstream")
 	upstream, err := p.upstreamAttempt(upstreamCtx, heldCtx, pr)
 	if err != nil {
+		leg.upstreamFailed(ctx, err)
 		// The ingress learns why, as from any other hop, on a fresh budget: a
 		// dial or handshake timeout has spent upstreamCtx's.
 		rejectCtx, stopReject := context.WithTimeout(heldCtx, min(stage, maxSSHRejectTimeout))
@@ -755,7 +766,12 @@ func (p *SSHRouting) serveHopGate(ctx context.Context, peer sshPeer, auth *AuthR
 		if obligation == nil || !obligation.publish(func() {}) {
 			return errGateRefused
 		}
-		return forwardSSHWithin(heldCtx, filtered, upstream.sshPeer, abortConnection, inst.stalledChannelAborts, nil, newGuestCapabilities(g.capabilities))
+		leg.stage("forward")
+		var measured *guestUsage
+		if home, ok := g.home.(*localHome); ok {
+			measured = upstream.takeUsage(home, auth.Ingress, time.Now())
+		}
+		return forwardSSHMeasured(heldCtx, filtered, upstream.sshPeer, abortConnection, inst.stalledChannelAborts, nil, newGuestCapabilities(g.capabilities), measured)
 	}
 	// A retired registration closes its host's upstream; the stock
 	// forwarder's bounded drain still delivers what the host already sent.
@@ -766,7 +782,12 @@ func (p *SSHRouting) serveHopGate(ctx context.Context, peer sshPeer, auth *AuthR
 		case <-heldCtx.Done():
 		}
 	}()
-	return forwardSSH(heldCtx, filtered, upstream.sshPeer, abortConnection, inst.stalledChannelAborts, nil)
+	leg.stage("forward")
+	var measured *guestUsage
+	if home, ok := g.home.(*localHome); ok {
+		measured = upstream.takeUsage(home, auth.Ingress, time.Now())
+	}
+	return forwardSSHMeasured(heldCtx, filtered, upstream.sshPeer, abortConnection, inst.stalledChannelAborts, nil, nil, measured)
 }
 
 func freshModeRequest(id string) *GateModeRequest {

@@ -22,6 +22,7 @@ import (
 	"github.com/oklog/run"
 	"github.com/owenthereal/upterm/host/api"
 	"github.com/owenthereal/upterm/internal/sourcecheck"
+	usagereport "github.com/owenthereal/upterm/internal/usage"
 	"github.com/owenthereal/upterm/routing"
 	"github.com/owenthereal/upterm/utils"
 	"github.com/owenthereal/upterm/ws"
@@ -555,6 +556,7 @@ type Server struct {
 // serverServeStopResult belongs to one Serve invocation. Shutdown retains the
 // same result even if another invocation replaces the Server's current fields.
 type serverServeStopResult struct {
+	usage   *serverUsage
 	mu      sync.Mutex
 	stopErr error
 }
@@ -649,6 +651,9 @@ func (s *Server) Shutdown() error {
 
 	var err error
 
+	if stopResult != nil {
+		stopResult.usage.beginStop()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -664,6 +669,10 @@ func (s *Server) Shutdown() error {
 			s.Logger.Error("timed out waiting for serving to stop", "deadline", serveStop)
 			err = errors.Join(err, errShutdownIncomplete)
 		}
+	}
+
+	if stopResult != nil {
+		stopResult.usage.seal()
 	}
 
 	if stopErr := stopResult.err(); stopErr != nil {
@@ -741,18 +750,39 @@ func (s *Server) ServeListeners(ctx context.Context, ls Listeners) error {
 		return errInternalNeedsSSH
 	}
 
+	usage := newUsageMetrics(s.MetricsProvider)
+	tracker := newUsageTracker(usage, nil)
+	// WebSocket-only guests bypass the SSH proxy, so their channels and
+	// payload cannot be observed at this relay.
+	tracker.guestPlaneUnobserved = ls.WS != nil && ls.SSH == nil
+	reporting := usagereport.FromContext(ctx)
+	runUsage := &serverUsage{tracker: tracker, reporting: reporting}
+	if reporting != nil {
+		if reporting.Reason() != "" {
+			usage.configuration.With("state", "disabled").Set(0)
+			usage.configuration.With("state", "invalid").Set(1)
+		} else {
+			tracker.configureReporting(reporting.Identity, reporting.Start(usage))
+		}
+	}
+
 	s.mux.Lock()
 	s.ctx, s.cancel = context.WithCancel(ctx)
 	// Shutdown may already be waiting on a previous run's channel, so give it a
 	// fresh one rather than reusing whatever is there.
 	s.served = make(chan struct{})
 	served := s.served
-	stopResult := &serverServeStopResult{}
+	stopResult := &serverServeStopResult{usage: runUsage}
 	s.stopResult = stopResult
 	delegated := newDelegatedHosts(s.NodeID, s.BootID, s.NodeAddr)
 	s.delegated = delegated
 	s.mux.Unlock()
 	defer close(served)
+	defer runUsage.seal()
+	if reporting != nil && reporting.Identity != nil {
+		stopUsage := context.AfterFunc(s.ctx, runUsage.beginStop)
+		defer stopUsage()
+	}
 
 	if lifecycle := s.Extensions.Lifecycle; lifecycle != nil {
 		var once sync.Once
@@ -771,6 +801,7 @@ func (s *Server) ServeListeners(ctx context.Context, ls Listeners) error {
 
 	sshdDialListener := s.NetworkProvider.SSHD()
 	sessionDialListener := s.NetworkProvider.Session()
+	tracker.provider = sessionDialListener
 	// The proxy's connections from hosts, which the sshd pings by. They are
 	// one process's: the proxy routes a host to this node's own sshd.
 	activity := newHostActivity()
@@ -816,6 +847,7 @@ func (s *Server) ServeListeners(ctx context.Context, ls Listeners) error {
 		AuthorityEnabled:    s.Extensions.Enabled,
 		Protocols:           s.Extensions.Protocols,
 		delegated:           delegated,
+		usage:               tracker,
 	}
 	s.mux.Lock()
 	s.daemon = daemon
@@ -826,6 +858,9 @@ func (s *Server) ServeListeners(ctx context.Context, ls Listeners) error {
 			<-s.ctx.Done()
 			return s.ctx.Err()
 		}, func(err error) {
+			// Mark the known server stop before later interrupts close the
+			// routing proxies and induce ordinary host-disconnect cleanup.
+			tracker.stop()
 			s.cancel()
 		})
 	}
@@ -834,6 +869,7 @@ func (s *Server) ServeListeners(ctx context.Context, ls Listeners) error {
 			NodeAddr:            s.NodeAddr,
 			SSHDDialListener:    sshdDialListener,
 			SessionDialListener: sessionDialListener,
+			usage:               tracker,
 			NeighbourDialer:     s.neighbourDialer(tcpConnDialer{}),
 			Logger:              s.Logger.With("component", "ssh-conn-dialer"),
 		}
@@ -844,6 +880,7 @@ func (s *Server) ServeListeners(ctx context.Context, ls Listeners) error {
 		var instruments *routingInstruments
 		if ls.SSH != nil {
 			instruments = newSSHRoutingInstruments(s.MetricsProvider)
+			instruments.usage = usage
 		}
 		// The SSH listener establishes an entry point only once an internal
 		// listener takes everything else off it.
@@ -937,6 +974,7 @@ func (s *Server) ServeListeners(ctx context.Context, ls Listeners) error {
 				cd = d
 			}
 			ws := &webSocketProxy{
+				usage:          usage,
 				ConnDialer:     cd,
 				SessionManager: s.SessionManager,
 				Logger:         s.Logger.With("component", "ws-proxy"),
@@ -1087,6 +1125,7 @@ func (d wsConnDialer) DialContext(_ context.Context, id *api.Identifier) (net.Co
 }
 
 type sidewayConnDialer struct {
+	usage               *usageTracker
 	NodeAddr            string
 	SSHDDialListener    SSHDDialListener
 	SessionDialListener SessionDialListener
@@ -1120,7 +1159,7 @@ func (cd sidewayConnDialer) DialContext(ctx context.Context, id *api.Identifier)
 	// Otherwise, dial to neighbour node
 	if cd.NodeAddr == addr {
 		logger.Info("dialing session")
-		return cd.SessionDialListener.DialContext(ctx, id.Id)
+		return cd.usage.dial(ctx, cd.SessionDialListener, id.Id)
 	}
 
 	logger.Info("dialing neighbour")

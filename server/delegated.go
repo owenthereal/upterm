@@ -321,7 +321,8 @@ type delegatedHost struct {
 	// and closes its listener, without waiting on the store; release then
 	// releases the route's store entry, which can be slow. Both are nil for a
 	// registration that published none.
-	fence, release func()
+	fence   func(string)
+	release func()
 	// obligation is the connection's delegated work.
 	obligation *delegatedObligation
 
@@ -378,7 +379,7 @@ func (h *delegatedHost) withdraw() (release func()) {
 	h.mu.Unlock()
 
 	if fence != nil {
-		fence()
+		fence("other")
 	}
 	h.settle()
 	return release
@@ -506,13 +507,17 @@ func (m *delegatedHosts) Drain(ctx context.Context) error {
 		m.epoch++
 	}
 	closers := make([]func(), 0, len(m.work))
+	observations := make([]registrationObservation, 0, len(m.work))
 	for w := range m.work {
 		if w.fence != nil {
-			w.fence()
+			observations = append(observations, w.fence("other"))
 		}
 		closers = append(closers, w.close)
 	}
 	m.mu.Unlock()
+	for _, observation := range observations {
+		observation.emit()
+	}
 	for _, close := range closers {
 		close()
 	}
@@ -544,7 +549,7 @@ type delegatedObligation struct {
 	epoch uint64
 	guest bool
 	close func()
-	fence func()
+	fence func(string) registrationObservation
 }
 
 // begin takes an obligation for a new registration, unless a fence or the
@@ -742,10 +747,10 @@ func (s *sshd) createDelegatedSession(work *sshWorkRef, ctx ssh.Context, conn *g
 
 	host := &delegatedHost{registration: reg, conn: conn, obligation: obligation, retired: result.Disposition != DelegatedDisposition_DELEGATED_CURRENT}
 	if published := ownedRegistration(ctx, sessionID); result.Disposition == DelegatedDisposition_DELEGATED_CURRENT && published != nil {
-		host.fence = func() {
+		host.fence = func(cause string) {
 			// The home goes first, and the listener with it; the forward that
 			// bound it can't be opened again: the registration has ended.
-			s.sessions.fence(published)
+			s.sessions.fence(published, cause)
 			s.forwardHandler.untrack(published)
 		}
 		host.release = func() {

@@ -29,6 +29,14 @@ UPTERMD_CONSUL_SESSION_TTL = "1h"
 # Keeps Go's heap inside the machine; raise it with memory_mb below. See fly.toml.
 GOMEMLIMIT                 = "128MiB"
 
+# Optional relay usage summaries (off by default). See README for setup.
+# Stage UPTERMD_USAGE_HMAC_KEY and UPTERMD_USAGE_OTLP_KEY as Fly secrets.
+# Replace the example scope and OTLP Logs URL before enabling.
+# UPTERMD_USAGE_REPORTING = "true"
+# UPTERMD_USAGE_SCOPE = "my-relay"
+# UPTERMD_USAGE_REGION = "${FLY_REGION}"
+# UPTERMD_USAGE_OTLP_ENDPOINT = "https://ingest.example.com/api/12345/integration/otlp/v1/logs"
+
 # Routing Configuration:
 # UPTERMD_ROUTING=auto selects Consul routing when UPTERMD_CONSUL_URL is
 # non-empty, and embedded routing otherwise. Fly sets FLY_CONSUL_URL for you

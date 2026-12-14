@@ -72,6 +72,7 @@ type SSHRouting struct {
 }
 
 type routingInstruments struct {
+	usage              *usageMetrics
 	connections        metrics.Counter
 	activeConnections  metrics.Gauge
 	connectionDuration metrics.Histogram

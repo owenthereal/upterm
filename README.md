@@ -761,6 +761,165 @@ Comma-separated lists are split before expansion, so a substituted value is alwa
 
 If an existing configuration value contains a literal `${`, escape it as `$${`.
 
+### Optional relay usage summaries
+
+Self-hosted `uptermd` instances expose aggregate usage metrics through the
+existing `--metric-addr` endpoint. Pseudonymous host registration summaries
+are **off by default**. Enable them only when you want to send measurement
+records to an explicitly configured Sentry OTLP Logs project.
+
+| Option | Environment variable | Meaning |
+| --- | --- | --- |
+| `--usage-reporting` | `UPTERMD_USAGE_REPORTING` | Enable summaries. Default `false`. |
+| `--usage-scope` | `UPTERMD_USAGE_SCOPE` | Required deployment scope. |
+| `--usage-region` | `UPTERMD_USAGE_REGION` | Optional region. Default `unknown`. |
+| `--usage-hmac-key-file` | `UPTERMD_USAGE_HMAC_KEY_FILE` | File containing the dedicated measurement key. |
+| `--usage-otlp-endpoint` | `UPTERMD_USAGE_OTLP_ENDPOINT` | Required HTTPS project OTLP Logs endpoint. |
+| `--usage-otlp-key-file` | `UPTERMD_USAGE_OTLP_KEY_FILE` | File containing the explicit Sentry project client key. |
+
+Scope and region accept 1–64 ASCII letters, digits, dots, underscores or
+hyphens. The non-secret text options support the variable expansion above,
+once, only when reporting is enabled. Unused reporting placeholders and
+credential files are untouched while disabled.
+
+The two **raw secret environment variables** are `UPTERMD_USAGE_HMAC_KEY` and
+`UPTERMD_USAGE_OTLP_KEY`. Each is used only when its corresponding file path is
+omitted. File precedence is independent for the two keys, so mixed sources
+work. An empty path or a bad file disables reporting without falling back to
+the environment. Raw keys have no CLI flags or configuration-file keys and are
+never expanded. Runtime secret injection works without a shell or a mount.
+
+Use a dedicated, cryptographically random **32-byte HMAC key**, encoded once
+with standard base64. Supply the project client key literally. Each input is
+limited to 4 KiB before removing one trailing LF or CRLF. Share the measurement
+key only among relays in the same scope. Rotate it when measurements should
+no longer link. Never reuse SSH keys, project credentials or a diagnostic DSN
+as the measurement key. An explicitly supplied OTLP project key may match the
+public key in your diagnostic DSN. `--sentry-dsn`, `SENTRY_DSN` and
+`UPTERMD_SENTRY_DSN` control diagnostics independently. None enables summaries
+or supplies an OTLP key.
+
+#### Enable summaries on Fly.io
+
+In the Sentry project's **Settings → Client Keys (DSN)**, find the
+[OTLP Logs URL](https://docs.sentry.io/concepts/otlp/direct/logs/) and DSN.
+For a DSN of the form `https://<public-key>@<ingest-host>/<project-id>`,
+use only the literal public key (1–128 ASCII letters or digits) for
+`UPTERMD_USAGE_OTLP_KEY`. The endpoint is
+`https://<ingest-host>/api/<project-id>/integration/otlp/v1/logs`.
+Keep credentials, query strings and fragments out of the URL.
+
+From your Fly app directory, [stage the two runtime secrets](https://fly.io/docs/flyctl/secrets-set/)
+for the next deploy. Run the key generation command **once per scope**.
+Paste the DSN's public key when prompted. Both values go to Fly on stdin.
+
+```bash
+openssl rand -base64 32 | fly secrets set --stage UPTERMD_USAGE_HMAC_KEY=-
+(
+  printf 'Paste the Sentry public key and press Enter\n'
+  read -rs sentry_key || exit 1
+  [ -n "$sentry_key" ] || exit 1
+  printf '%s' "$sentry_key" | fly secrets set --stage UPTERMD_USAGE_OTLP_KEY=-
+)
+```
+
+Add these settings to the existing `[env]` in `fly.toml`, replacing the
+example scope and URL. Leave `${FLY_REGION}` literal so `uptermd` expands it
+once on each Machine using [Fly's runtime environment](https://fly.io/docs/machines/runtime-environment/).
+The same settings are commented out in [fly.example.toml](./fly.example.toml).
+
+```toml
+[env]
+UPTERMD_USAGE_REPORTING = "true"
+UPTERMD_USAGE_SCOPE = "my-relay"
+UPTERMD_USAGE_REGION = "${FLY_REGION}"
+UPTERMD_USAGE_OTLP_ENDPOINT = "https://ingest.example.com/api/12345/integration/otlp/v1/logs"
+```
+
+#### Check configuration and delivery
+
+After deploying, check `/metrics` on each relay. The current configuration
+state has value 1. Alert on invalid local settings with this PromQL expression.
+
+```promql
+upterm_uptermd_usage_configuration{state="invalid"} == 1
+```
+
+Invalid settings disable summaries only. The relay keeps serving and logs
+`usage reporting disabled: invalid configuration` once, with a `reason`.
+For `reporting`, set `usage-reporting` to `true` or `false`.
+For `expansion`, check runtime variables. For `scope`, `region` or `endpoint`,
+check the corresponding option. For `hmac_key_*` or `otlp_key_*`, check for
+a missing, unreadable, oversized or incorrectly formatted credential,
+including any file override. For `key_reuse`, generate a dedicated HMAC key.
+
+When `upterm_uptermd_usage_configuration{state="enabled"}` is 1, local
+validation passed. Compare the raw `/metrics` counts for
+`upterm_uptermd_usage_export_records_total` with `status="final"` by outcome
+before and after starting and stopping a test host. A new series may first
+appear at 1, which `increase` can miss. For ongoing checks, exclude
+`enqueued`, which counts the same record before delivery.
+
+```promql
+sum by (instance, status, outcome) (
+  increase(upterm_uptermd_usage_export_records_total{outcome!="enqueued"}[15m])
+)
+```
+
+HTTP 429 and 503 count as `throttled`. Check the project and public key for
+`unauthorized` (401/403), the URL for `client_error` (remaining 4xx), and
+backend health for `server_error` (remaining 5xx).
+
+Only HTTP 200 with an empty decoded `application/x-protobuf` response
+counts as `acknowledged`. An unexpected 200 response, including partial
+success or a warning, leaves the entire batch unconfirmed
+(`invalid_response`). Verify ingestion separately in the project's Logs.
+Find `uptermd.usage.registration` for the test time and check
+`deployment_scope`, `region` and `status` (`final`).
+
+#### What the summaries measure
+
+Summaries contain cumulative payload, guest and channel counts, timing,
+peaks, completeness and scoped pseudonyms for each adopted host registration.
+They include a final even for a host with no guests. A 15-minute check attempts
+a checkpoint only after at least 10,000,000 additional payload bytes. Units
+are decimal. One MB is 1,000,000 bytes and one GB is 1,000,000,000 bytes.
+Guest exposure counts use strict crossings above 1, 5 and 10 GB. These
+measurements never limit admission or forwarding.
+
+Transport stream bytes and guest payload are separate views. Do not add them.
+Guest payload counts successful channel writes once at the serving home,
+including stderr. Shared SSH listeners cannot reliably distinguish native SSH
+from bridged WebSocket guests, so that ingress remains unknown. WebSocket
+stream metrics can overlap the SSH bridge's stream metrics. Early bytes sent
+before a successful shell, exec or SFTP reply is observed remain unclassified.
+With only a WebSocket listener, the relay can measure transport bytes. Guest
+SSH channels bypass the relay's payload accounting, so its registration
+summaries carry the `incomplete` flag even when the guest count is zero.
+
+The summary fields use pseudonyms and omit IPs, raw session or account IDs,
+keys, commands, filenames, destinations and payload. Timing can still correlate
+a summary with other logs.
+
+When reporting is enabled, the OpenTelemetry Go HTTP logs exporter sends
+the summaries to the configured usage endpoint. The same request includes
+resource labels set by the operator through `OTEL_SERVICE_NAME` and
+`OTEL_RESOURCE_ATTRIBUTES`. For example, `OTEL_SERVICE_NAME=west-relay`
+adds `service.name=west-relay` to the batch. Choose label values suitable
+for everyone with access to that project.
+
+Delivery uses one bounded queue (256 records, 512 KiB accounted storage) and
+one batch of at most 32 records and 128 KiB before compression. Finals take
+priority. Network failures, overload and process loss can drop records. There
+is no disk spool or replay. During shutdown, guests drain under the existing
+serving lifecycle. The accounting cutoff marks unfinished records incomplete.
+Delivery shares the existing shutdown and diagnostic flush budget. These
+summaries are unsuitable for billing or enforcement.
+
+Set `--usage-reporting=false` or `UPTERMD_USAGE_REPORTING=false` to disable
+summaries. Aggregate metrics and independently configured diagnostics remain
+available.
+
 ### Heroku
 
 You can deploy an [Upterm server](https://github.com/owenthereal/upterm/tree/master/cmd/uptermd) (a.k.a. `uptermd`) to [Heroku](https://heroku.com).
@@ -1042,13 +1201,109 @@ timeout.
 
 `uptermd` exposes Prometheus metrics at the `/metrics` endpoint when configured with `--metric-addr` (or `UPTERMD_METRIC_ADDR` environment variable).
 
-Available metrics:
+Routing metrics below omit the common `upterm_uptermd_` prefix.
 
 - `routing_connections_count` (Counter) - Total number of SSH connections accepted
 - `routing_active_connections_count` (Gauge) - Current number of active SSH connections
-- `routing_connection_duration_seconds` (Histogram) - Connection duration in seconds
+- `routing_connection_duration_seconds` (Summary) - Connection duration in seconds
 - `routing_errors_count` (Counter) - Total number of connection errors
 - `routing_connection_timeout_count` (Counter) - Number of connections that timed out during establishment
+
+### Relay usage metrics
+
+The built-in Prometheus endpoint exposes aggregate usage independently of
+[optional relay usage summaries](#optional-relay-usage-summaries). Labels
+exclude session and client identities. Series can be absent until first
+observed. Histograms expose `_bucket` (with upper bound `le`), `_sum` and
+`_count` under each family name. Connection, registration and guest lifetime
+histograms include upper bounds at 7 and 30 days (604800 and 2592000 seconds).
+
+| Metric family | Type | Labels | Measures |
+| --- | --- | --- | --- |
+| `upterm_uptermd_usage_connections_total` | Counter | `leg`, `boundary` | SSH accepts and WebSocket upgrade attempts |
+| `upterm_uptermd_usage_connections_active` | Gauge | `leg`, `boundary` | In-flight connections and attempts |
+| `upterm_uptermd_usage_connection_ends_total` | Counter | `leg`, `boundary`, `stage`, `reason` | Endings by last stage and cause |
+| `upterm_uptermd_usage_transport_bytes_total` | Counter | `leg`, `boundary`, `direction` | SSH stream bytes on each leg |
+| `upterm_uptermd_usage_auth_seconds` | Histogram | `leg` | Time to successful SSH authentication |
+| `upterm_uptermd_usage_connection_seconds` | Histogram | `leg` | Lifetime from accept or upgrade attempt |
+| `upterm_uptermd_usage_registrations_total` | Counter | `event` | Local registration transitions |
+| `upterm_uptermd_usage_registrations` | Gauge | `state` | Current local registrations |
+| `upterm_uptermd_usage_registration_seconds` | Histogram | — | Adoption to retirement or cutoff |
+| `upterm_uptermd_usage_first_guest_seconds` | Histogram | — | Adoption to first guest, when present |
+| `upterm_uptermd_usage_guests_total` | Counter | `ingress` | Guest connections enrolled locally |
+| `upterm_uptermd_usage_guests_active` | Gauge | `ingress` | Enrolled guests still forwarding |
+| `upterm_uptermd_usage_guest_seconds` | Histogram | `ingress` | Enrollment to guest exit |
+| `upterm_uptermd_usage_channels_total` | Counter | `type` | Accepted guest channels |
+| `upterm_uptermd_usage_payload_bytes_total` | Counter | `direction`, `category`, `ingress` | Successful guest channel writes, including stderr |
+| `upterm_uptermd_usage_unresolved_guests_total` | Counter | — | Guests without a proven local registration |
+| `upterm_uptermd_usage_unresolved_bytes_total` | Counter | — | Payload without proven ownership |
+| `upterm_uptermd_usage_late_bytes_total` | Counter | — | Payload written after accounting cutoff |
+| `upterm_uptermd_usage_configuration` | Gauge | `state` | Local summary configuration |
+| `upterm_uptermd_usage_summary_due_total` | Counter | `status` | Summaries offered for export |
+| `upterm_uptermd_usage_checkpoint_skipped_total` | Counter | — | Checks below the checkpoint threshold |
+| `upterm_uptermd_usage_incomplete_total` | Counter | — | Summaries offered with incomplete accounting |
+| `upterm_uptermd_usage_export_records_total` | Counter | `status`, `outcome` | Export events counted per record |
+| `upterm_uptermd_usage_export_queue_records` | Gauge | — | Queued records excluding the in-flight batch |
+| `upterm_uptermd_usage_export_queue_bytes` | Gauge | — | Estimated queued bytes excluding the in-flight batch |
+
+#### Reading the labels
+
+- `leg` is `ssh` or `websocket`. Only SSH records authentication time.
+  `boundary` is `public`, `internal` or `unresolved`. Accepts and active
+  connections keep their initial boundary. A verified hop can change later
+  bytes and the ending to `internal`. Transport `direction` is `read` or `write`.
+- Both legs have stages `accept`, `upstream` and `forward` and reasons `normal`,
+  `refused`, `header` and `error`. SSH adds stages `handshake` and `admission`
+  and reasons `eof`, `timeout`, `shutdown`, `upstream`, `waiting` and `message`.
+  WebSocket adds stage `upgrade` and reasons `resolution`, `dial` and
+  `recovered` (a handoff reached forwarding).
+- Registration `event` is `adopted`, `retired` or `ended`. Registration
+  `state` is `active` or `draining`. Guest `ingress` is `ssh`, `websocket`
+  or `unknown`. Channel `type` is `session`, `direct-tcpip` or `other`.
+  Payload `direction` is `guest_to_host` or `host_to_guest`. Its `category`
+  is `shell`, `exec`, `sftp`, `forwarding` (direct TCP) or `unknown`.
+- Configuration `state` is `disabled`, `invalid` or `enabled`. Summary
+  `status` is `checkpoint` or `final`. Export records also allow `invalid`
+  for an unrecognized status.
+- Export `outcome` includes the intermediate `enqueued`, local losses
+  (`sealed`, `oversize`, `invalid`, `full`, `evicted`, `abandoned`),
+  `acknowledged`, `rejected`, `rejected_throttled`, `timeout`, `cancelled`,
+  `throttled`, `transport_error`, `invalid_response`, `unauthorized`,
+  `client_error`, `server_error` and `unknown`. The Sentry exporter leaves
+  ambiguous responses unconfirmed instead of counting individual rejections.
+
+#### PromQL examples
+
+Endings per second by relay, leg, stage and reason. Use your scrape target's
+label in place of `instance` if it differs. Traffic dropped upstream before
+reaching the relay is invisible here. Check with your provider for those drops.
+
+```promql
+sum by (instance, leg, stage, reason) (
+  rate(upterm_uptermd_usage_connection_ends_total[5m])
+)
+```
+
+Each category's fraction of observed guest payload across relays, in both
+directions and including `unknown`. Unresolved and late bytes are counted
+separately. Keep transport bytes separate too. SSH and WebSocket legs can
+carry the same data, and both can overlap guest payload.
+
+```promql
+sum by (category) (rate(upterm_uptermd_usage_payload_bytes_total[5m]))
+  / ignoring (category) group_left()
+    (sum(rate(upterm_uptermd_usage_payload_bytes_total[5m])) > 0)
+```
+
+Forwarding alone, returning zero for no observed forwarding when other
+payload was measured. Both share queries return no result if the total is
+zero or unavailable. Check scrape coverage before interpreting a missing
+series as inactivity.
+
+```promql
+(sum(rate(upterm_uptermd_usage_payload_bytes_total{category="forwarding"}[5m])) or vector(0))
+  / (sum(rate(upterm_uptermd_usage_payload_bytes_total[5m])) > 0)
+```
 
 ## :balance_scale: Comparison with Prior Arts
 

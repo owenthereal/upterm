@@ -108,17 +108,24 @@ type awaitResult struct {
 // input and refuses every other channel and request. Every outcome closes the
 // screen.
 func (p *SSHRouting) serveWaiting(g *guestConn, peer sshPeer, stage time.Duration) error {
+	leg := usageLegFrom(g.ctx)
 	logger := p.logger().With("connection-id", g.guest.ConnectionID)
 	waiting := g.admission.Waiting
 	// Ending the wait or its stage bound closes the connection.
 	ctx, stopWaiting := context.WithCancel(g.ctx)
 	_ = context.AfterFunc(ctx, func() { _ = peer.conn.Close() })
-	limit := time.AfterFunc(stage, stopWaiting)
+	limit := time.AfterFunc(stage, func() {
+		leg.outcome("admission", "timeout")
+		stopWaiting()
+	})
 	// cutoff closes the guest's transport a grace after the screen expires,
 	// whether or not its shell has started, and however the screen is
 	// blocked: answering a guest that stopped reading can block it. Until a
 	// decision comes in time, the screen ends at the first of the two.
-	cutoff := time.AfterFunc(time.Until(waiting.Expires)+waitingGrace, g.forceClose)
+	cutoff := time.AfterFunc(time.Until(waiting.Expires)+waitingGrace, func() {
+		leg.outcome("admission", "timeout")
+		g.forceClose()
+	})
 	var (
 		workers sync.WaitGroup
 		session *waitingSession
@@ -209,6 +216,7 @@ func (p *SSHRouting) serveWaiting(g *guestConn, peer sshPeer, stage time.Duratio
 			if ctx.Err() != nil {
 				return nil
 			}
+			leg.outcome("admission", "timeout")
 			limit.Reset(stage)
 			exitShowing(session.channel, session.requests, session.channel, waiting.ExpiredMessage, terminal != nil)
 			return nil
@@ -218,6 +226,7 @@ func (p *SSHRouting) serveWaiting(g *guestConn, peer sshPeer, stage time.Duratio
 			}
 			limit.Reset(stage)
 			if !time.Now().Before(waiting.Expires) {
+				leg.outcome("admission", "timeout")
 				exitShowing(session.channel, session.requests, session.channel, waiting.ExpiredMessage, terminal != nil)
 				return nil
 			}
@@ -257,6 +266,7 @@ func (p *SSHRouting) serveWaiting(g *guestConn, peer sshPeer, stage time.Duratio
 				}
 				replyRequest(request, true)
 				if !time.Now().Before(waiting.Expires) {
+					leg.outcome("admission", "timeout")
 					exitShowing(session.channel, session.requests, session.channel, waiting.ExpiredMessage, terminal != nil)
 					return nil
 				}

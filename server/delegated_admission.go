@@ -280,13 +280,19 @@ func sameKey(a, b gossh.PublicKey) bool {
 // shown instead, or waiting on its screen. A guest allowed to a target the
 // relay can't reach is shown what the authority says of that.
 func (p *SSHRouting) serveDelegatedGuest(ctx context.Context, g *guestConn, peer sshPeer, stage time.Duration, inst *routingInstruments) error {
+	leg := usageLegFrom(ctx)
+	leg.stage("admission")
 	if g.ctx.Err() != nil {
 		// Closed as it authenticated.
 		endSSHPeer(peer)
 		return errGuestClosed
 	}
 	if g.admission.Verdict == VerdictWaiting {
+		leg.outcome("admission", "waiting")
 		return p.serveWaiting(g, peer, stage)
+	}
+	if g.admission.Verdict == VerdictMessage {
+		leg.outcome("admission", "message")
 	}
 	message := g.admission.Message
 	if g.admission.Verdict == VerdictAllow {
@@ -300,8 +306,14 @@ func (p *SSHRouting) serveDelegatedGuest(ctx context.Context, g *guestConn, peer
 				return errGuestClosed
 			}
 			inst.authenticatedClient.Add(1)
-			return forwardSSHWithin(g.ctx, peer, upstream.sshPeer, abortConnection, inst.stalledChannelAborts, nil, newGuestCapabilities(g.admission.Target.Capabilities))
+			leg.stage("forward")
+			var measured *guestUsage
+			if home, ok := g.home.(*localHome); ok {
+				measured = upstream.takeUsage(home, g.guest.Origin.Ingress, time.Now())
+			}
+			return forwardSSHMeasured(g.ctx, peer, upstream.sshPeer, abortConnection, inst.stalledChannelAborts, nil, newGuestCapabilities(g.admission.Target.Capabilities), measured)
 		}
+		leg.outcome("upstream", "upstream")
 		p.logger().Info("an allowed guest could not reach its target", "error", errGuestRoute, "connection-id", g.guest.ConnectionID)
 		unreachableCtx, cancel := context.WithTimeout(g.ctx, stage)
 		message = p.Auth.authority.Unreachable(unreachableCtx, g.guest, g.admission.Target)
@@ -310,6 +322,9 @@ func (p *SSHRouting) serveDelegatedGuest(ctx context.Context, g *guestConn, peer
 	messageCtx, cancel := context.WithTimeout(g.ctx, stage)
 	defer cancel()
 	serveGuestMessage(messageCtx, peer, message)
+	if errors.Is(messageCtx.Err(), context.DeadlineExceeded) && g.admission.Verdict == VerdictMessage {
+		leg.outcome("admission", "timeout")
+	}
 	return nil
 }
 
