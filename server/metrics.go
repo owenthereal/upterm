@@ -62,6 +62,13 @@ func newPrometheusProvider(namespace, subsystem string, registerer prometheus.Re
 	}
 }
 
+func prometheusMetricHelp(name string) string {
+	if help, ok := usageMetricHelp[name]; ok {
+		return help
+	}
+	return name
+}
+
 // NewCounter implements provider.Provider.
 func (p *prometheusProvider) NewCounter(name string) metrics.Counter {
 	return p.NewCounterWithLabels(name)
@@ -74,7 +81,7 @@ func (p *prometheusProvider) NewCounterWithLabels(name string, labelNames ...str
 		Namespace: p.namespace,
 		Subsystem: p.subsystem,
 		Name:      name,
-		Help:      name,
+		Help:      prometheusMetricHelp(name),
 	}, labelNames)
 	p.registerer.MustRegister(cv)
 	return kitprometheus.NewCounter(cv)
@@ -92,7 +99,7 @@ func (p *prometheusProvider) NewGaugeWithLabels(name string, labelNames ...strin
 		Namespace: p.namespace,
 		Subsystem: p.subsystem,
 		Name:      name,
-		Help:      name,
+		Help:      prometheusMetricHelp(name),
 	}, labelNames)
 	p.registerer.MustRegister(gv)
 	return kitprometheus.NewGauge(gv)
@@ -106,7 +113,7 @@ func (p *prometheusProvider) NewBucketHistogram(name string, bounds []float64, l
 		Namespace: p.namespace,
 		Subsystem: p.subsystem,
 		Name:      name,
-		Help:      name,
+		Help:      prometheusMetricHelp(name),
 		Buckets:   bounds,
 	}, labelNames)
 	p.registerer.MustRegister(hv)
